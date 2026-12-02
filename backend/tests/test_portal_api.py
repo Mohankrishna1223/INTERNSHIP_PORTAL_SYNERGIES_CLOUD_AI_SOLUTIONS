@@ -1,0 +1,929 @@
+"""Integration tests for course-level permissions, publishing lifecycle, versioning, and unlocking."""
+
+from copy import deepcopy
+from typing import Any, Dict, List, Optional
+import uuid
+
+from fastapi import status
+import httpx
+import pytest
+import pytest_asyncio
+
+from app.dependencies import get_db, get_storage
+from app.main import app
+from app.services.db_service import utc_now_iso
+
+
+class InMemoryDB:
+    """In-memory test double matching DatabaseService methods for isolated unit testing."""
+
+    def __init__(self):
+        self.tutors = {
+            "tutor-a": {
+                "tutor_id": "tutor-a",
+                "name": "Tutor A — Dr. Aarav Sharma",
+                "email": "tutor.a@synergiescloud.ai",
+                "specialty": "Generative AI & Agentic AI",
+                "active": True,
+            },
+            "tutor-b": {
+                "tutor_id": "tutor-b",
+                "name": "Tutor B — Priya Nair",
+                "email": "tutor.b@synergiescloud.ai",
+                "specialty": "Python & Data Science",
+                "active": True,
+            },
+        }
+        self.courses = {
+            "course-genai": {
+                "course_id": "course-genai",
+                "title": "Generative AI Engineering Internship",
+                "slug": "generative-ai",
+                "category": "Generative AI",
+                "description": "Build LLM apps",
+                "duration_weeks": 4,
+                "level": "Intermediate",
+            },
+            "course-python": {
+                "course_id": "course-python",
+                "title": "Python Backend & Automation Internship",
+                "slug": "python",
+                "category": "Python",
+                "description": "Master Python",
+                "duration_weeks": 4,
+                "level": "Beginner",
+            },
+        }
+        perms = [
+            "view",
+            "upload_video",
+            "create_assignment",
+            "edit_lesson",
+            "publish_lesson",
+            "view_progress",
+        ]
+        self.tutor_assignments = [
+            {"course_id": "course-genai", "tutor_id": "tutor-a", "permissions": perms},
+            {"course_id": "course-python", "tutor_id": "tutor-b", "permissions": perms},
+        ]
+        self.weeks: Dict[str, List[Dict[str, Any]]] = {}
+        self.days: Dict[str, List[Dict[str, Any]]] = {}
+        self.lessons: Dict[str, Dict[str, Any]] = {}
+        self.versions: Dict[str, Dict[int, Dict[str, Any]]] = {}
+        self.assignments: Dict[str, Dict[str, Any]] = {}
+        self.progress: Dict[tuple, Dict[str, Any]] = {}
+        self.submissions: Dict[str, Dict[str, Any]] = {}
+        self.applications: List[Dict[str, Any]] = []
+
+    def list_tutors(self):
+        return deepcopy(list(self.tutors.values()))
+
+    def get_tutor(self, tutor_id: str):
+        return deepcopy(self.tutors.get(tutor_id))
+
+    def update_tutor(self, tutor_id: str, updates: Dict[str, Any]):
+        if tutor_id not in self.tutors:
+            return None
+        self.tutors[tutor_id] = {**self.tutors[tutor_id], **updates, "tutor_id": tutor_id}
+        return deepcopy(self.tutors[tutor_id])
+
+    def get_tutor_assignment(self, course_id: str, tutor_id: str):
+        for item in self.tutor_assignments:
+            if item["course_id"] == course_id and item["tutor_id"] == tutor_id:
+                return deepcopy(item)
+        return None
+
+    def list_assignments_for_tutor(self, tutor_id: str):
+        return deepcopy([a for a in self.tutor_assignments if a["tutor_id"] == tutor_id])
+
+    def list_tutors_for_course(self, course_id: str):
+        return deepcopy([a for a in self.tutor_assignments if a["course_id"] == course_id])
+
+    def list_courses(self):
+        return deepcopy(list(self.courses.values()))
+
+    def get_course(self, course_id: str):
+        return deepcopy(self.courses.get(course_id))
+
+    def update_course_duration_weeks(self, course_id: str, duration_weeks: int):
+        course = self.courses.get(course_id)
+        if not course:
+            return None
+        course["duration_weeks"] = int(duration_weeks)
+        return deepcopy(course)
+
+    def list_weeks(self, course_id: str):
+        return sorted(deepcopy(self.weeks.get(course_id, [])), key=lambda w: w["week_number"])
+
+    def get_week(self, course_id: str, week_id: str):
+        for w in self.weeks.get(course_id, []):
+            if w["week_id"] == week_id:
+                return deepcopy(w)
+        return None
+
+    def create_week(self, course_id: str, data: Dict[str, Any]):
+        item = {
+            "course_id": course_id,
+            "week_id": f"week-{uuid.uuid4().hex[:8]}",
+            "week_number": data["week_number"],
+            "title": data["title"],
+            "description": data.get("description", ""),
+            "is_unlocked_by_default": bool(data.get("is_unlocked_by_default", False)),
+            "created_at": utc_now_iso(),
+        }
+        self.weeks.setdefault(course_id, []).append(item)
+        return deepcopy(item)
+
+    def list_days(self, week_id: str):
+        return sorted(deepcopy(self.days.get(week_id, [])), key=lambda d: d["day_number"])
+
+    def get_day(self, week_id: str, day_id: str):
+        for d in self.days.get(week_id, []):
+            if d["day_id"] == day_id:
+                return deepcopy(d)
+        return None
+
+    def create_day(self, course_id: str, week_id: str, data: Dict[str, Any]):
+        item = {
+            "week_id": week_id,
+            "day_id": f"day-{uuid.uuid4().hex[:8]}",
+            "course_id": course_id,
+            "day_number": data["day_number"],
+            "title": data["title"],
+            "created_at": utc_now_iso(),
+        }
+        self.days.setdefault(week_id, []).append(item)
+        return deepcopy(item)
+
+    def get_lesson(self, lesson_id: str):
+        return deepcopy(self.lessons.get(lesson_id))
+
+    def list_lessons_by_course(self, course_id: str):
+        return deepcopy([l for l in self.lessons.values() if l["course_id"] == course_id])
+
+    def put_lesson(self, lesson_item: Dict[str, Any]):
+        self.lessons[lesson_item["lesson_id"]] = deepcopy(lesson_item)
+        return deepcopy(lesson_item)
+
+    def put_content_version(self, version_item: Dict[str, Any]):
+        self.versions.setdefault(version_item["lesson_id"], {})[
+            int(version_item["version_number"])
+        ] = deepcopy(version_item)
+        return deepcopy(version_item)
+
+    def get_content_version(self, lesson_id: str, version_number: int):
+        return deepcopy(self.versions.get(lesson_id, {}).get(int(version_number)))
+
+    def list_content_versions(self, lesson_id: str):
+        items = list(self.versions.get(lesson_id, {}).values())
+        return deepcopy(sorted(items, key=lambda v: v["version_number"], reverse=True))
+
+    def get_assignment(self, assignment_id: str):
+        return deepcopy(self.assignments.get(assignment_id))
+
+    def get_assignment_by_lesson(self, lesson_id: str):
+        for a in self.assignments.values():
+            if a["lesson_id"] == lesson_id:
+                return deepcopy(a)
+        return None
+
+    def list_assignments_by_course(self, course_id: str):
+        return deepcopy([a for a in self.assignments.values() if a["course_id"] == course_id])
+
+    def put_assignment(self, item: Dict[str, Any]):
+        self.assignments[item["assignment_id"]] = deepcopy(item)
+        return deepcopy(item)
+
+    def get_student_progress(self, student_id: str, lesson_id: str):
+        return deepcopy(self.progress.get((student_id, lesson_id)))
+
+    def list_student_progress(self, student_id: str):
+        return deepcopy([v for (sid, _), v in self.progress.items() if sid == student_id])
+
+    def list_course_progress(self, course_id: str):
+        return deepcopy([v for v in self.progress.values() if v["course_id"] == course_id])
+
+    def put_student_progress(self, item: Dict[str, Any]):
+        self.progress[(item["student_id"], item["lesson_id"])] = deepcopy(item)
+        return deepcopy(item)
+
+    def get_submission(self, submission_id: str):
+        return deepcopy(self.submissions.get(submission_id))
+
+    def put_submission(self, item: Dict[str, Any]):
+        self.submissions[item["submission_id"]] = deepcopy(item)
+        return deepcopy(item)
+
+    def delete_submission(self, submission_id: str):
+        self.submissions.pop(submission_id, None)
+
+    def list_submissions_by_course(self, course_id: str):
+        return deepcopy([s for s in self.submissions.values() if s["course_id"] == course_id])
+
+    def list_submissions_by_student(self, student_id: str):
+        return deepcopy([s for s in self.submissions.values() if s["student_id"] == student_id])
+
+    def get_application(self, application_id: str):
+        for a in self.applications:
+            if a["application_id"] == application_id:
+                return deepcopy(a)
+        return None
+
+    def put_application(self, item: Dict[str, Any]):
+        for idx, existing in enumerate(self.applications):
+            if existing["application_id"] == item["application_id"]:
+                self.applications[idx] = deepcopy(item)
+                return deepcopy(item)
+        self.applications.append(deepcopy(item))
+        return deepcopy(item)
+
+    def list_applications_by_student(self, student_id: str):
+        return deepcopy([a for a in self.applications if a["student_id"] == student_id])
+
+    def list_all_applications(self):
+        return deepcopy(self.applications)
+
+
+class FakeStorage:
+    """In-memory S3/CloudFront double for isolated testing."""
+
+    def create_presigned_upload(self, course_id: str, category: str, file_name: str, content_type: str):
+        key = f"courses/{course_id}/{category}/{file_name}"
+        return {"s3_key": key, "upload_url": f"https://s3.example/{key}", "expires_in": 3600}
+
+    def upload_bytes(self, course_id: str, category: str, file_name: str, data: bytes, content_type: str):
+        return f"courses/{course_id}/{category}/{file_name}"
+
+    def get_delivery_url(self, s3_key: Optional[str]):
+        return f"https://cdn.example/{s3_key}" if s3_key else None
+
+
+@pytest_asyncio.fixture()
+async def client():
+    db = InMemoryDB()
+    storage = FakeStorage()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_storage] = lambda: storage
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as test_client:
+        yield test_client, db
+    app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_multiple_tutor_course_level_permissions(client):
+    test_client, _ = client
+    # Tutor A is assigned to course-genai
+    res = await test_client.post(
+        "/api/courses/course-genai/weeks",
+        headers={"X-Tutor-Id": "tutor-a"},
+        json={"week_number": 1, "title": "Week 1: Foundations", "is_unlocked_by_default": True},
+    )
+    assert res.status_code == 201
+
+    # Tutor B is NOT assigned to course-genai and must be blocked with 403
+    res_forbidden = await test_client.post(
+        "/api/courses/course-genai/weeks",
+        headers={"X-Tutor-Id": "tutor-b"},
+        json={"week_number": 2, "title": "Unauthorized Week"},
+    )
+    assert res_forbidden.status_code == 403
+
+    res_prog_forbidden = await test_client.get(
+        "/api/tutor/progress/course/course-genai",
+        headers={"X-Tutor-Id": "tutor-b"},
+    )
+    assert res_prog_forbidden.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_publishing_lifecycle_versioning_and_unlocking(client):
+    test_client, db = client
+    headers_a = {"X-Tutor-Id": "tutor-a"}
+    student_headers = {"X-Student-Id": "intern-1", "X-Student-Name": "Riya Kapoor"}
+
+    # Create Week 1 & Day 1, and Week 2 & Day 1
+    w1 = (
+        await test_client.post(
+            "/api/courses/course-genai/weeks",
+            headers=headers_a,
+            json={"week_number": 1, "title": "Week 1", "is_unlocked_by_default": True},
+        )
+    ).json()["week"]
+    w2 = (
+        await test_client.post(
+            "/api/courses/course-genai/weeks",
+            headers=headers_a,
+            json={"week_number": 2, "title": "Week 2", "is_unlocked_by_default": False},
+        )
+    ).json()["week"]
+
+    w1d1 = (
+        await test_client.post(
+            f"/api/courses/course-genai/weeks/{w1['week_id']}/days",
+            headers=headers_a,
+            json={"day_number": 1, "title": "Day 1: Intro to GenAI"},
+        )
+    ).json()["day"]
+    w2d1 = (
+        await test_client.post(
+            f"/api/courses/course-genai/weeks/{w2['week_id']}/days",
+            headers=headers_a,
+            json={"day_number": 1, "title": "Day 1: RAG Pipelines"},
+        )
+    ).json()["day"]
+
+    # Create draft lesson for W1D1 WITHOUT assignment first
+    draft_res = await test_client.post(
+        "/api/tutor/content/lessons/draft",
+        headers=headers_a,
+        json={
+            "course_id": "course-genai",
+            "week_id": w1["week_id"],
+            "day_id": w1d1["day_id"],
+            "title": "Introduction to Generative AI",
+            "description": "Understand transformers and tokens.",
+            "video": {
+                "s3_key": "courses/course-genai/videos/intro.mp4",
+                "title": "GenAI Overview",
+                "description": "Core lecture",
+                "duration_seconds": 600,
+                "file_name": "intro.mp4",
+            },
+            "assessment": {
+                "title": "GenAI Basics Quiz",
+                "passing_score": 50,
+                "questions": [
+                    {
+                        "question_id": "q1",
+                        "prompt": "What does LLM stand for?",
+                        "options": ["Large Language Model", "Local Loop Module"],
+                        "correct_index": 0,
+                    }
+                ],
+            },
+        },
+    )
+    assert draft_res.status_code == 200
+    lesson1 = draft_res.json()["lesson"]
+    assert lesson1["status"] == "draft"
+
+    # Course is LOCKED (403) before applying and before Approval Page grants access
+    locked_before_apply = await test_client.get(
+        "/api/student/courses/course-genai/curriculum", headers=student_headers
+    )
+    assert locked_before_apply.status_code == 403
+
+    apply_res = await test_client.post(
+        "/api/student/applications",
+        headers=student_headers,
+        json={
+            "student_name": "Riya Kapoor",
+            "student_email": "riya@synergiescloud.ai",
+            "course_id": "course-genai",
+            "motivation": "Learning GenAI production workflows.",
+            "resume_drive_url": "https://drive.google.com/file/d/riya/view",
+        },
+    )
+    assert apply_res.status_code == 201
+    app_id = apply_res.json()["application"]["application_id"]
+    assert apply_res.json()["application"]["status"] == "pending"
+
+    locked_while_pending = await test_client.get(
+        "/api/student/courses/course-genai/curriculum", headers=student_headers
+    )
+    assert locked_while_pending.status_code == 403
+
+    app_queue = (await test_client.get("/api/reviewer/applications")).json()
+    assert app_queue["pending_count"] == 1
+    app_approve = await test_client.post(
+        f"/api/reviewer/applications/{app_id}/approve", json={}
+    )
+    assert app_approve.status_code == 200
+    assert app_approve.json()["application"]["status"] == "approved"
+
+    # Draft MUST NOT appear in student API
+    student_curr = (
+        await test_client.get(
+            "/api/student/courses/course-genai/curriculum", headers=student_headers
+        )
+    ).json()
+    assert student_curr["published_lesson_count"] == 0
+    assert student_curr["weeks"][0]["days"] == []
+
+    # Publish validation must fail before assignment is configured
+    fail_pub = await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson1['lesson_id']}/publish",
+        headers=headers_a,
+    )
+    assert fail_pub.status_code == 422
+
+    # Add assignment
+    assign_res = await test_client.put(
+        f"/api/tutor/assignments/lesson/{lesson1['lesson_id']}",
+        headers=headers_a,
+        json={
+            "title": "Prompt Engineering Lab",
+            "instructions": "Submit your prompt evaluation report.",
+            "submission_formats": ["PDF", "GitHub URL"],
+            "due_at": "2026-12-15T18:00:00Z",
+        },
+    )
+    assert assign_res.status_code == 200
+    assignment1 = assign_res.json()["assignment"]
+
+    # Mark ready -> Publish locked until approved; Suggest an Edit returns to Draft; Approve unlocks Publish
+    ready_res = await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson1['lesson_id']}/ready",
+        headers=headers_a,
+    )
+    assert ready_res.status_code == 200
+    assert ready_res.json()["lesson"]["status"] == "ready_to_publish"
+    assert ready_res.json()["lesson"]["publish_approved"] is False
+
+    # Publish must remain locked (403) before reviewer grants approval
+    locked_pub = await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson1['lesson_id']}/publish",
+        headers=headers_a,
+    )
+    assert locked_pub.status_code == 403
+
+    # Reviewer sees pending request on approval page
+    req_list = (await test_client.get("/api/reviewer/publishing/requests")).json()
+    assert req_list["pending_count"] == 1
+    assert req_list["requests"][0]["lesson_id"] == lesson1["lesson_id"]
+
+    # Reviewer suggests an edit -> returns lesson to Draft and keeps Publish locked
+    suggest_res = await test_client.post(
+        f"/api/reviewer/publishing/lessons/{lesson1['lesson_id']}/suggest-edit",
+        json={"suggestion": "Add 2 more prompt examples."},
+    )
+    assert suggest_res.status_code == 200
+    assert suggest_res.json()["lesson"]["status"] == "draft"
+    assert suggest_res.json()["lesson"]["edit_suggestion"] == "Add 2 more prompt examples."
+    assert suggest_res.json()["lesson"]["publish_approved"] is False
+
+    locked_after_suggest = await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson1['lesson_id']}/publish",
+        headers=headers_a,
+    )
+    assert locked_after_suggest.status_code == 403
+
+    # Tutor re-marks Ready to Publish -> Reviewer approves -> Publish succeeds
+    await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson1['lesson_id']}/ready",
+        headers=headers_a,
+    )
+    approve_res = await test_client.post(
+        f"/api/reviewer/publishing/lessons/{lesson1['lesson_id']}/approve",
+        json={"note": "Looks great!"},
+    )
+    assert approve_res.status_code == 200
+    assert approve_res.json()["lesson"]["publish_approved"] is True
+
+    pub_res = await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson1['lesson_id']}/publish",
+        headers=headers_a,
+    )
+    assert pub_res.status_code == 200
+    pub_lesson = pub_res.json()["lesson"]
+    assert pub_lesson["status"] == "published"
+    assert pub_lesson["published_version"] == 1
+    assert pub_lesson["published_by"] == "tutor-a"
+    assert pub_lesson["published_at"] is not None
+
+    # Create & publish Week 2 Day 1 -> must NOT unlock Week 2 automatically!
+    l2 = (
+        await test_client.post(
+            "/api/tutor/content/lessons/draft",
+            headers=headers_a,
+            json={
+                "course_id": "course-genai",
+                "week_id": w2["week_id"],
+                "day_id": w2d1["day_id"],
+                "title": "RAG Architecture",
+                "description": "Vector databases and retrieval.",
+                "video": {
+                    "s3_key": "courses/course-genai/videos/rag.mp4",
+                    "title": "RAG Deep Dive",
+                    "duration_seconds": 720,
+                    "file_name": "rag.mp4",
+                },
+            },
+        )
+    ).json()["lesson"]
+    await test_client.put(
+        f"/api/tutor/assignments/lesson/{l2['lesson_id']}",
+        headers=headers_a,
+        json={
+            "title": "Build a Mini RAG",
+            "instructions": "Push code to GitHub.",
+            "submission_formats": ["GitHub URL"],
+            "due_at": "2026-12-22T18:00:00Z",
+        },
+    )
+    await test_client.post(
+        f"/api/tutor/publishing/lessons/{l2['lesson_id']}/ready", headers=headers_a
+    )
+    await test_client.post(
+        f"/api/reviewer/publishing/lessons/{l2['lesson_id']}/approve", json={}
+    )
+    pub2 = await test_client.post(
+        f"/api/tutor/publishing/lessons/{l2['lesson_id']}/publish", headers=headers_a
+    )
+    assert pub2.status_code == 200
+
+    student_curr = (
+        await test_client.get(
+            "/api/student/courses/course-genai/curriculum", headers=student_headers
+        )
+    ).json()
+    assert student_curr["published_lesson_count"] == 2
+    assert student_curr["weeks"][0]["unlocked"] is True
+    assert student_curr["weeks"][1]["unlocked"] is False
+    assert student_curr["weeks"][1]["days"][0]["unlocked"] is False
+
+    # Editing published lesson 1 creates v2 draft while students still see v1!
+    edit_res = await test_client.post(
+        "/api/tutor/content/lessons/draft",
+        headers=headers_a,
+        json={
+            "course_id": "course-genai",
+            "week_id": w1["week_id"],
+            "day_id": w1d1["day_id"],
+            "title": "Introduction to Generative AI (Updated v2)",
+            "description": "Updated objectives.",
+            "video": {
+                "s3_key": "courses/course-genai/videos/intro.mp4",
+                "title": "GenAI Overview v2",
+                "duration_seconds": 610,
+                "file_name": "intro.mp4",
+            },
+        },
+    )
+    assert edit_res.status_code == 200
+    assert edit_res.json()["lesson"]["current_draft_version"] == 2
+    assert edit_res.json()["lesson"]["published_version"] == 1
+    assert edit_res.json()["lesson"]["status"] == "draft"
+
+    student_curr_during_edit = (
+        await test_client.get(
+            "/api/student/courses/course-genai/curriculum", headers=student_headers
+        )
+    ).json()
+    assert (
+        student_curr_during_edit["weeks"][0]["days"][0]["lesson"]["title"]
+        == "Introduction to Generative AI"
+    )
+
+    # Take quiz (single attempt enforced) + Complete W1D1 as student (video + assignment submission) -> unlocks Week 2!
+    wrong_quiz_res = await test_client.post(
+        f"/api/student/progress/lessons/{lesson1['lesson_id']}/assessment",
+        headers=student_headers,
+        json={"answers": [1]},
+    )
+    assert wrong_quiz_res.status_code == 200
+    wrong_body = wrong_quiz_res.json()
+    assert wrong_body["passed"] is False
+    assert wrong_body["results"][0]["is_correct"] is False
+    assert wrong_body["results"][0]["selected_index"] == 1
+    assert wrong_body["results"][0]["correct_index"] == 0
+    assert wrong_body["results"][0]["correct_option"] == "Large Language Model"
+
+    # Second attempt by the same student is blocked (single attempt only)
+    retry_quiz_res = await test_client.post(
+        f"/api/student/progress/lessons/{lesson1['lesson_id']}/assessment",
+        headers=student_headers,
+        json={"answers": [0]},
+    )
+    assert retry_quiz_res.status_code == 409
+
+    # A different student can submit once and pass
+    quiz_res = await test_client.post(
+        f"/api/student/progress/lessons/{lesson1['lesson_id']}/assessment",
+        headers={"X-Student-Id": "intern-2", "X-Student-Name": "Arjun Nair"},
+        json={"answers": [0]},
+    )
+    assert quiz_res.status_code == 200
+    quiz_body = quiz_res.json()
+    assert quiz_body["passed"] is True
+    assert quiz_body["results"][0]["is_correct"] is True
+    assert quiz_body["results"][0]["correct_index"] == 0
+    assert quiz_body["results"][0]["correct_option"] == "Large Language Model"
+
+    await test_client.post(
+        f"/api/student/progress/lessons/{lesson1['lesson_id']}/video",
+        headers=student_headers,
+        json={"watched_seconds": 600, "completed": True},
+    )
+    await test_client.post(
+        "/api/student/assignments/submit",
+        headers=student_headers,
+        json={
+            "assignment_id": assignment1["assignment_id"],
+            "submission_format": "GitHub URL",
+            "github_url": "https://github.com/intern/genai-lab",
+        },
+    )
+
+    student_curr_after_complete = (
+        await test_client.get(
+            "/api/student/courses/course-genai/curriculum", headers=student_headers
+        )
+    ).json()
+    assert student_curr_after_complete["weeks"][0]["days"][0]["completed"] is True
+    assert student_curr_after_complete["weeks"][1]["unlocked"] is True
+    assert student_curr_after_complete["weeks"][1]["days"][0]["unlocked"] is True
+    assert student_curr_after_complete["total_lesson_count"] == 20
+    assert student_curr_after_complete["completion_percent"] == 5
+
+    # Unpublish W1D1 -> hidden from future student curriculum, but progress & submissions preserved!
+    unpub_res = await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson1['lesson_id']}/unpublish",
+        headers=headers_a,
+    )
+    assert unpub_res.status_code == 200
+    assert unpub_res.json()["lesson"]["status"] == "unpublished"
+    assert db.get_student_progress("intern-1", lesson1["lesson_id"])["lesson_completed"] is True
+    assert len(db.list_submissions_by_student("intern-1")) == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_schedule_weeks_days_and_no_video_duration_required(client):
+    test_client, _ = client
+    headers_a = {"X-Tutor-Id": "tutor-a"}
+
+    # Adjusting course duration_weeks auto-populates Week 1..6 with Day 1..5 each
+    sched_res = await test_client.put(
+        "/api/courses/course-genai/schedule",
+        headers=headers_a,
+        json={"duration_weeks": 6, "days_per_week": 5},
+    )
+    assert sched_res.status_code == 200
+    assert sched_res.json()["course"]["duration_weeks"] == 6
+
+    curr = (
+        await test_client.get(
+            "/api/tutors/me/courses/course-genai/curriculum",
+            headers=headers_a,
+        )
+    ).json()
+    assert len(curr["weeks"]) == 6
+    assert all(len(w["days"]) == 5 for w in curr["weeks"])
+
+    # Publishing succeeds without supplying video duration_seconds
+    w1 = curr["weeks"][0]
+    d1 = w1["days"][0]
+    lesson = (
+        await test_client.post(
+            "/api/tutor/content/lessons/draft",
+            headers=headers_a,
+            json={
+                "course_id": "course-genai",
+                "week_id": w1["week_id"],
+                "day_id": d1["day_id"],
+                "title": "Day 1 No Duration Needed",
+                "description": "Learn without entering video duration.",
+                "video": {
+                    "s3_key": "courses/course-genai/videos/clip.mp4",
+                    "title": "Lesson Clip",
+                    "file_name": "clip.mp4",
+                },
+            },
+        )
+    ).json()["lesson"]
+
+    await test_client.put(
+        f"/api/tutor/assignments/lesson/{lesson['lesson_id']}",
+        headers=headers_a,
+        json={
+            "title": "Day 1 Task",
+            "instructions": "Submit link.",
+            "submission_formats": ["GitHub URL"],
+            "due_at": "2026-12-20T18:00:00Z",
+        },
+    )
+    await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson['lesson_id']}/ready",
+        headers=headers_a,
+    )
+    await test_client.post(
+        f"/api/reviewer/publishing/lessons/{lesson['lesson_id']}/approve",
+        json={},
+    )
+    pub_res = await test_client.post(
+        f"/api/tutor/publishing/lessons/{lesson['lesson_id']}/publish",
+        headers=headers_a,
+    )
+    assert pub_res.status_code == 200
+    assert pub_res.json()["lesson"]["status"] == "published"
+
+    # Tutor can update their own profile & workspace settings
+    prof_res = await test_client.put(
+        "/api/tutors/me/profile",
+        headers=headers_a,
+        json={
+            "name": "Tutor A — Dr. Aarav Sharma (Lead)",
+            "email": "aarav@synergycloud.ai",
+            "specialty": "Generative AI",
+            "settings": {"theme": "light", "default_passing_score": 80},
+        },
+    )
+    assert prof_res.status_code == 200
+    assert prof_res.json()["tutor"]["settings"]["default_passing_score"] == 80
+
+    # Student application saves Resume Drive Link
+    app_res = await test_client.post(
+        "/api/student/applications",
+        headers={"X-Student-Id": "intern-resume", "X-Student-Name": "Kiran Rao"},
+        json={
+            "student_name": "Kiran Rao",
+            "student_email": "kiran@synergiescloud.ai",
+            "course_id": "course-genai",
+            "motivation": "Excited to build cloud AI agents.",
+            "portfolio_url": "https://github.com/kiran",
+            "resume_drive_url": "https://drive.google.com/file/d/resume123/view",
+        },
+    )
+    assert app_res.status_code == 201
+    assert app_res.json()["application"]["status"] == "pending"
+    assert app_res.json()["application"]["resume_drive_url"] == "https://drive.google.com/file/d/resume123/view"
+
+
+@pytest.mark.asyncio
+async def test_role_based_login_and_me(client):
+    """Verify student, tutor, and reviewer login credentials and bearer token validation."""
+    http, _db = client
+
+    # Student login
+    student_res = await http.post(
+        "/api/auth/login",
+        json={"email": "arjun.intern@synergiescloud.ai", "password": "student123"},
+    )
+    assert student_res.status_code == 200
+    student_body = student_res.json()
+    assert student_body["user"]["role"] == "student"
+    assert student_body["user"]["user_id"] == "student-1"
+
+    # Tutor login
+    tutor_res = await http.post(
+        "/api/auth/login",
+        json={"email": "tutor.a@synergiescloud.ai", "password": "tutor123"},
+    )
+    assert tutor_res.status_code == 200
+    tutor_body = tutor_res.json()
+    assert tutor_body["user"]["role"] == "tutor"
+    assert tutor_body["user"]["user_id"] == "tutor-a"
+
+    # Reviewer login (approvals portal)
+    reviewer_res = await http.post(
+        "/api/auth/login",
+        json={"email": "approvals@synergiescloud.ai", "password": "approver123"},
+    )
+    assert reviewer_res.status_code == 200
+    reviewer_body = reviewer_res.json()
+    assert reviewer_body["user"]["role"] == "approvals"
+    assert reviewer_body["user"]["user_id"] == "reviewer-1"
+
+    # /api/auth/me with valid bearer token
+    me_res = await http.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {reviewer_body['token']}"},
+    )
+    assert me_res.status_code == 200
+    assert me_res.json()["user"]["role"] == "approvals"
+
+    # Invalid password rejected
+    bad_pw = await http.post(
+        "/api/auth/login",
+        json={"email": "tutor.a@synergiescloud.ai", "password": "wrong-password"},
+    )
+    assert bad_pw.status_code == 401
+
+    # Invalid token rejected
+    bad_me = await http.get(
+        "/api/auth/me",
+        headers={"Authorization": "Bearer invalid.token"},
+    )
+    assert bad_me.status_code == 401
+
+    # Student submission presigned upload works for large deliverables on Vercel
+    sub_presign = await http.post(
+        "/api/student/assignments/uploads/presign",
+        headers={"X-Student-Id": "student-1", "X-Student-Name": "Arjun Mehta"},
+        json={
+            "course_id": "course-genai",
+            "category": "submissions",
+            "file_name": "large_project.zip",
+            "content_type": "application/zip",
+        },
+    )
+    assert sub_presign.status_code == 200
+    assert "upload_url" in sub_presign.json()
+    assert "submissions/student-1" in sub_presign.json()["s3_key"]
+
+
+@pytest.mark.asyncio
+async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
+    """Submitting the same assignment multiple times or having legacy rows yields one submission per student/assignment."""
+    http, db = client
+    headers_a = {"X-Tutor-Id": "tutor-a"}
+    student_headers = {"X-Student-Id": "student-dup", "X-Student-Name": "Dup Tester"}
+
+    w1 = (
+        await http.post(
+            "/api/courses/course-genai/weeks",
+            headers=headers_a,
+            json={"week_number": 1, "title": "Week 1", "is_unlocked_by_default": True},
+        )
+    ).json()["week"]
+    d1 = (
+        await http.post(
+            f"/api/courses/course-genai/weeks/{w1['week_id']}/days",
+            headers=headers_a,
+            json={"day_number": 1, "title": "Day 1"},
+        )
+    ).json()["day"]
+    lesson = (
+        await http.post(
+            "/api/tutor/content/lessons/draft",
+            headers=headers_a,
+            json={
+                "course_id": "course-genai",
+                "week_id": w1["week_id"],
+                "day_id": d1["day_id"],
+                "title": "Dedup Lesson",
+                "description": "Test deduplication",
+                "video": {"s3_key": "courses/course-genai/videos/v.mp4", "title": "v"},
+            },
+        )
+    ).json()["lesson"]
+    assignment = (
+        await http.put(
+            f"/api/tutor/assignments/lesson/{lesson['lesson_id']}",
+            headers=headers_a,
+            json={
+                "title": "Lab Task",
+                "instructions": "Submit PR link",
+                "submission_formats": ["GitHub URL"],
+                "due_at": "2026-12-25T18:00:00Z",
+            },
+        )
+    ).json()["assignment"]
+
+    await http.post(f"/api/tutor/publishing/lessons/{lesson['lesson_id']}/ready", headers=headers_a)
+    await http.post(f"/api/reviewer/publishing/lessons/{lesson['lesson_id']}/approve", json={})
+    await http.post(f"/api/tutor/publishing/lessons/{lesson['lesson_id']}/publish", headers=headers_a)
+
+    # First submission
+    first = await http.post(
+        "/api/student/assignments/submit",
+        headers=student_headers,
+        json={
+            "assignment_id": assignment["assignment_id"],
+            "submission_format": "GitHub URL",
+            "github_url": "https://github.com/org/first",
+        },
+    )
+    assert first.status_code == 200
+    first_id = first.json()["submission"]["submission_id"]
+
+    # Second submission for same student + assignment updates in place without creating duplicate
+    second = await http.post(
+        "/api/student/assignments/submit",
+        headers=student_headers,
+        json={
+            "assignment_id": assignment["assignment_id"],
+            "submission_format": "GitHub URL",
+            "github_url": "https://github.com/org/second",
+        },
+    )
+    assert second.status_code == 200
+    assert second.json()["submission"]["submission_id"] == first_id
+
+    # Seed a legacy stale duplicate directly into DB to verify read-side deduplication in Tutor progress
+    db.put_submission(
+        {
+            "submission_id": "sub-legacy-dup",
+            "assignment_id": assignment["assignment_id"],
+            "lesson_id": lesson["lesson_id"],
+            "course_id": "course-genai",
+            "student_id": "student-dup",
+            "student_name": "Dup Tester",
+            "submission_format": "GitHub URL",
+            "github_url": "https://github.com/org/old",
+            "status": "submitted",
+            "submitted_at": "2025-01-01T00:00:00Z",
+        }
+    )
+
+    progress_res = await http.get("/api/tutor/progress/course/course-genai", headers=headers_a)
+    assert progress_res.status_code == 200
+    subs = progress_res.json()["submissions"]
+    assert len(subs) == 1
+    assert subs[0]["github_url"] == "https://github.com/org/second"
+
+    subs_res = await http.get("/api/tutor/assignments/course/course-genai/submissions", headers=headers_a)
+    assert subs_res.status_code == 200
+    assert len(subs_res.json()["submissions"]) == 1
+

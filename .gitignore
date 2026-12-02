@@ -1,0 +1,22 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+!backend/.env.example
+*.pem
+
+# Vercel
+.vercel
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node / Vite frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+npm-debug.log*
