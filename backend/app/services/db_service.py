@@ -38,21 +38,65 @@ def _from_dynamo(value: Any) -> Any:
     return value
 
 
-def dedupe_submissions(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Return latest submission per (student_id, assignment_id) sorted newest first."""
+def enrich_submissions_with_schedule(db: Any, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Sort submissions newest first and attach week/day numbers and assignment titles."""
     ordered = sorted(items, key=lambda s: s.get("submitted_at", ""), reverse=True)
-    seen = set()
-    unique: List[Dict[str, Any]] = []
-    for item in ordered:
-        key = (
-            item.get("student_id", ""),
-            item.get("assignment_id") or item.get("lesson_id") or item.get("submission_id"),
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(item)
-    return unique
+    lesson_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    week_cache: Dict[tuple, Optional[Dict[str, Any]]] = {}
+    day_cache: Dict[tuple, Optional[Dict[str, Any]]] = {}
+    assign_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+
+    enriched: List[Dict[str, Any]] = []
+    for raw in ordered:
+        sub = dict(raw)
+        lesson_id = sub.get("lesson_id") or ""
+        course_id = sub.get("course_id") or ""
+        assignment_id = sub.get("assignment_id") or ""
+
+        if (
+            sub.get("week_number") is None
+            or sub.get("day_number") is None
+            or not sub.get("lesson_title")
+            or not sub.get("assignment_title")
+        ):
+            if lesson_id and lesson_id not in lesson_cache and hasattr(db, "get_lesson"):
+                lesson_cache[lesson_id] = db.get_lesson(lesson_id)
+            lesson = lesson_cache.get(lesson_id)
+
+            week_id = sub.get("week_id") or (lesson.get("week_id") if lesson else "")
+            day_id = sub.get("day_id") or (lesson.get("day_id") if lesson else "")
+            if week_id:
+                sub["week_id"] = week_id
+            if day_id:
+                sub["day_id"] = day_id
+            if not sub.get("lesson_title") and lesson:
+                sub["lesson_title"] = lesson.get("title", "")
+
+            if sub.get("week_number") is None and course_id and week_id and hasattr(db, "get_week"):
+                wk_key = (course_id, week_id)
+                if wk_key not in week_cache:
+                    week_cache[wk_key] = db.get_week(course_id, week_id)
+                week = week_cache.get(wk_key)
+                if week and week.get("week_number") is not None:
+                    sub["week_number"] = int(week["week_number"])
+
+            if sub.get("day_number") is None and week_id and day_id and hasattr(db, "get_day"):
+                dy_key = (week_id, day_id)
+                if dy_key not in day_cache:
+                    day_cache[dy_key] = db.get_day(week_id, day_id)
+                day = day_cache.get(dy_key)
+                if day and day.get("day_number") is not None:
+                    sub["day_number"] = int(day["day_number"])
+
+            if not sub.get("assignment_title") and assignment_id and hasattr(db, "get_assignment"):
+                if assignment_id not in assign_cache:
+                    assign_cache[assignment_id] = db.get_assignment(assignment_id)
+                assign = assign_cache.get(assignment_id)
+                if assign:
+                    sub["assignment_title"] = assign.get("title", "")
+
+        enriched.append(sub)
+    return enriched
 
 
 class DatabaseService:
@@ -293,7 +337,7 @@ class DatabaseService:
             KeyConditionExpression=Key("course_id").eq(course_id),
         )
         items = [_from_dynamo(item) for item in resp.get("Items", [])]
-        return dedupe_submissions(items)
+        return sorted(items, key=lambda s: s.get("submitted_at", ""), reverse=True)
 
     def list_submissions_by_student(self, student_id: str) -> List[Dict[str, Any]]:
         resp = self._table("student_submissions").query(
@@ -301,7 +345,7 @@ class DatabaseService:
             KeyConditionExpression=Key("student_id").eq(student_id),
         )
         items = [_from_dynamo(item) for item in resp.get("Items", [])]
-        return dedupe_submissions(items)
+        return sorted(items, key=lambda s: s.get("submitted_at", ""), reverse=True)
 
     def get_application(self, application_id: str) -> Optional[Dict[str, Any]]:
         resp = self._table("internship_applications").get_item(

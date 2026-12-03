@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.dependencies import get_db, get_storage
 from app.models.schemas import InternshipApplicationCreate
-from app.services.db_service import DatabaseService, utc_now_iso
+from app.services.db_service import DatabaseService, enrich_submissions_with_schedule, utc_now_iso
 from app.services.permissions import get_current_student
 from app.services.publishing_service import build_student_curriculum
 from app.services.storage_service import StorageService
@@ -52,8 +52,8 @@ def list_my_submissions(
     db: DatabaseService = Depends(get_db),
     storage: StorageService = Depends(get_storage),
 ):
-    """List current student's assignment submissions."""
-    submissions = db.list_submissions_by_student(student["student_id"])
+    """List current student's assignment submissions ordered newest first with week/day metadata."""
+    submissions = enrich_submissions_with_schedule(db, db.list_submissions_by_student(student["student_id"]))
     for sub in submissions:
         sub["submission_url"] = storage.get_delivery_url(sub.get("submission_s3_key"))
     return {"submissions": submissions}

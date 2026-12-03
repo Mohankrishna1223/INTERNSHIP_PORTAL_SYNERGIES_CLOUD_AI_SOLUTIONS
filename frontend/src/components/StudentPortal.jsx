@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
+  CaretDown,
   CheckCircle,
   ClipboardText,
   DownloadSimple,
@@ -32,6 +33,7 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
   const [curriculum, setCurriculum] = useState(null);
   const [selectedDay, setSelectedDay] = useState(null);
   const [submissions, setSubmissions] = useState([]);
+  const [showOlderSubmissions, setShowOlderSubmissions] = useState(false);
   const [applications, setApplications] = useState([]);
   const [banner, setBanner] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -1349,6 +1351,26 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
             <div className="card">
               <div className="card-header">
                 <h2 className="card-title">My Assignment Submissions ({submissions.length})</h2>
+                {submissions.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "8px 12px" }}
+                    aria-expanded={showOlderSubmissions}
+                    onClick={() => setShowOlderSubmissions((prev) => !prev)}
+                  >
+                    <CaretDown
+                      size={14}
+                      style={{
+                        transform: showOlderSubmissions ? "rotate(180deg)" : "rotate(0deg)",
+                        transition: "transform 200ms var(--ease-curve)",
+                      }}
+                    />
+                    {showOlderSubmissions
+                      ? `Hide Previous (${submissions.length - 1})`
+                      : `Previous Submissions (${submissions.length - 1})`}
+                  </button>
+                )}
               </div>
               {submissions.length === 0 ? (
                 <p className="muted">You have not submitted any assignments yet.</p>
@@ -1356,33 +1378,48 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Course</th>
+                      <th>Week / Day</th>
+                      <th>Course & Assignment</th>
                       <th>Deliverable</th>
                       <th>Status</th>
                       <th>Feedback</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {submissions.map((s) => (
-                      <tr key={s.submission_id}>
-                        <td>{s.course_id}</td>
-                        <td>
-                          {s.github_url ? (
-                            <a href={s.github_url} target="_blank" rel="noreferrer">
-                              GitHub Link
-                            </a>
-                          ) : (
-                            s.submission_file_name
-                          )}
-                        </td>
-                        <td>
-                          <span className={`badge ${s.status === "reviewed" ? "badge-published" : "badge-ready_to_publish"}`}>
-                            {s.status} {s.score !== null && s.score !== undefined ? `(${s.score}/100)` : ""}
-                          </span>
-                        </td>
-                        <td>{s.feedback || "—"}</td>
-                      </tr>
-                    ))}
+                    {(showOlderSubmissions ? submissions : submissions.slice(0, 1)).map((s) => {
+                      const scheduleLabel =
+                        s.week_number != null && s.day_number != null
+                          ? `Week ${s.week_number} · Day ${s.day_number}`
+                          : s.week_number != null
+                          ? `Week ${s.week_number}`
+                          : "—";
+                      return (
+                        <tr key={s.submission_id}>
+                          <td>
+                            <span className="badge badge-info">{scheduleLabel}</span>
+                          </td>
+                          <td>
+                            <div>{s.assignment_title || s.lesson_title || s.course_id}</div>
+                            <div className="caption-2 muted">{s.course_id}</div>
+                          </td>
+                          <td>
+                            {s.github_url ? (
+                              <a href={s.github_url} target="_blank" rel="noreferrer">
+                                GitHub Link
+                              </a>
+                            ) : (
+                              s.submission_file_name
+                            )}
+                          </td>
+                          <td>
+                            <span className={`badge ${s.status === "reviewed" ? "badge-published" : "badge-ready_to_publish"}`}>
+                              {s.status} {s.score !== null && s.score !== undefined ? `(${s.score}/100)` : ""}
+                            </span>
+                          </td>
+                          <td>{s.feedback || "—"}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}

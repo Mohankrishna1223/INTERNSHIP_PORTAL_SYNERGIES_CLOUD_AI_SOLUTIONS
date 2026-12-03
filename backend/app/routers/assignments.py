@@ -12,7 +12,7 @@ from app.models.schemas import (
     SubmissionReviewRequest,
     TutorPermission,
 )
-from app.services.db_service import DatabaseService, dedupe_submissions, utc_now_iso
+from app.services.db_service import DatabaseService, enrich_submissions_with_schedule, utc_now_iso
 from app.services.permissions import (
     get_current_student,
     get_current_tutor,
@@ -118,7 +118,7 @@ def list_course_submissions(
 ):
     """List all student assignment submissions for an assigned course."""
     require_course_permission(db, tutor["tutor_id"], course_id, TutorPermission.VIEW_PROGRESS)
-    submissions = dedupe_submissions(db.list_submissions_by_course(course_id))
+    submissions = enrich_submissions_with_schedule(db, db.list_submissions_by_course(course_id))
     for sub in submissions:
         sub["submission_url"] = storage.get_delivery_url(sub.get("submission_s3_key"))
     return {"submissions": submissions}
@@ -225,27 +225,21 @@ def submit_student_assignment(
         )
 
     now = utc_now_iso()
-    existing_for_student = db.list_submissions_by_student(student["student_id"])
-    matching = sorted(
-        [
-            s
-            for s in existing_for_student
-            if s.get("assignment_id") == assignment["assignment_id"]
-            or s.get("lesson_id") == lesson["lesson_id"]
-        ],
-        key=lambda s: s.get("submitted_at", ""),
-        reverse=True,
-    )
-    submission_id = matching[0]["submission_id"] if matching else f"sub-{uuid.uuid4().hex[:10]}"
-    for stale in matching[1:]:
-        if hasattr(db, "delete_submission"):
-            db.delete_submission(stale["submission_id"])
+    week = db.get_week(lesson["course_id"], lesson["week_id"]) if hasattr(db, "get_week") else None
+    day = db.get_day(lesson["week_id"], lesson["day_id"]) if hasattr(db, "get_day") else None
+    submission_id = f"sub-{uuid.uuid4().hex[:10]}"
 
     submission = {
         "submission_id": submission_id,
         "assignment_id": assignment["assignment_id"],
+        "assignment_title": assignment.get("title", ""),
         "lesson_id": lesson["lesson_id"],
+        "lesson_title": lesson.get("title", ""),
         "course_id": lesson["course_id"],
+        "week_id": lesson["week_id"],
+        "day_id": lesson["day_id"],
+        "week_number": int(week["week_number"]) if week and week.get("week_number") is not None else None,
+        "day_number": int(day["day_number"]) if day and day.get("day_number") is not None else None,
         "student_id": student["student_id"],
         "student_name": student["student_name"],
         "submission_format": payload.submission_format,

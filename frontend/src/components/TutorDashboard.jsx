@@ -78,6 +78,7 @@ export default function TutorDashboard({
   const [showVideoExtras, setShowVideoExtras] = useState(false);
   const [showMaterialsSection, setShowMaterialsSection] = useState(false);
   const [showAssignmentExtras, setShowAssignmentExtras] = useState(false);
+  const [expandedSubmissionUsers, setExpandedSubmissionUsers] = useState({});
   const [showQuizSection, setShowQuizSection] = useState(false);
   const [showAuditHistory, setShowAuditHistory] = useState(false);
 
@@ -1876,83 +1877,173 @@ export default function TutorDashboard({
                   <h2 className="card-title">Assignment Submissions & Grading</h2>
                 </div>
                 {(() => {
-                  const uniqueSubmissions = [];
-                  const seenSubmissionKeys = new Set();
-                  for (const sub of progressData?.submissions || []) {
-                    const key = `${sub.student_id}:${sub.assignment_id || sub.lesson_id || sub.submission_id}`;
-                    if (!seenSubmissionKeys.has(key)) {
-                      seenSubmissionKeys.add(key);
-                      uniqueSubmissions.push(sub);
+                  const sortedSubmissions = [...(progressData?.submissions || [])].sort((a, b) =>
+                    (b.submitted_at || "").localeCompare(a.submitted_at || "")
+                  );
+                  const userGroupsMap = new Map();
+                  for (const sub of sortedSubmissions) {
+                    const sid = sub.student_id || "unknown";
+                    if (!userGroupsMap.has(sid)) {
+                      userGroupsMap.set(sid, {
+                        student_id: sid,
+                        student_name: sub.student_name || sid,
+                        items: [],
+                      });
                     }
+                    userGroupsMap.get(sid).items.push(sub);
                   }
-                  if (uniqueSubmissions.length === 0) {
+                  const userGroups = Array.from(userGroupsMap.values());
+                  if (userGroups.length === 0) {
                     return <p className="muted">No assignment submissions yet for this course.</p>;
                   }
-                  return uniqueSubmissions.map((sub) => (
-                    <div key={sub.submission_id} className="card" style={{ background: "var(--surface-alt)", marginBottom: 12 }}>
-                      <div className="row-between">
-                        <strong>{sub.student_name} ({sub.student_id})</strong>
-                        <span className={`badge ${sub.status === "reviewed" ? "badge-published" : "badge-ready_to_publish"}`}>
-                          {sub.status} {sub.score !== null && sub.score !== undefined ? `(${sub.score}/100)` : ""}
-                        </span>
-                      </div>
-                      <p className="muted" style={{ margin: "4px 0" }}>
-                        Format: <strong>{sub.submission_format}</strong> · {sub.submitted_at}
-                      </p>
-                      {sub.github_url && (
-                        <p style={{ margin: "4px 0" }}>
-                          GitHub: <a href={sub.github_url} target="_blank" rel="noreferrer">{sub.github_url}</a>
+
+                  const renderSubmissionItem = (sub, isOlder = false) => {
+                    const scheduleLabel =
+                      sub.week_number != null && sub.day_number != null
+                        ? `Week ${sub.week_number} · Day ${sub.day_number}`
+                        : sub.week_number != null
+                        ? `Week ${sub.week_number}`
+                        : "Assignment";
+                    const titleLabel = sub.assignment_title || sub.lesson_title || "";
+                    return (
+                      <div
+                        key={sub.submission_id}
+                        className="card"
+                        style={{
+                          background: isOlder ? "var(--card-solid)" : "var(--surface-alt)",
+                          marginBottom: 0,
+                          padding: 12,
+                        }}
+                      >
+                        <div className="row-between" style={{ gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
+                          <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
+                            <span className="badge badge-info">{scheduleLabel}</span>
+                            {titleLabel && <strong className="body-4">{titleLabel}</strong>}
+                          </div>
+                          <span className={`badge ${sub.status === "reviewed" ? "badge-published" : "badge-ready_to_publish"}`}>
+                            {sub.status} {sub.score !== null && sub.score !== undefined ? `(${sub.score}/100)` : ""}
+                          </span>
+                        </div>
+                        <p className="caption-2 muted" style={{ margin: "4px 0" }}>
+                          Format: <strong>{sub.submission_format}</strong> · {sub.submitted_at}
                         </p>
-                      )}
-                      {sub.submission_url && (
-                        <p style={{ margin: "4px 0" }}>
-                          File: <a href={sub.submission_url} target="_blank" rel="noreferrer">{sub.submission_file_name || "Download deliverable"}</a>
-                        </p>
-                      )}
-                      <div className="row-gap" style={{ marginTop: 8 }}>
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          placeholder="Score"
-                          className="input"
-                          style={{ width: 90 }}
-                          value={reviewDraft[sub.submission_id]?.score ?? sub.score ?? 90}
-                          onChange={(e) =>
-                            setReviewDraft({
-                              ...reviewDraft,
-                              [sub.submission_id]: {
-                                ...(reviewDraft[sub.submission_id] || {}),
-                                score: e.target.value,
-                              },
-                            })
-                          }
-                        />
-                        <input
-                          placeholder="Tutor feedback..."
-                          className="input"
-                          style={{ flex: 1 }}
-                          value={reviewDraft[sub.submission_id]?.feedback ?? sub.feedback ?? ""}
-                          onChange={(e) =>
-                            setReviewDraft({
-                              ...reviewDraft,
-                              [sub.submission_id]: {
-                                ...(reviewDraft[sub.submission_id] || {}),
-                                feedback: e.target.value,
-                              },
-                            })
-                          }
-                        />
-                        <button
-                          className="btn btn-primary"
-                          onClick={() => handleReviewSubmission(sub.submission_id)}
-                          disabled={busy}
-                        >
-                          <ClipboardText size={15} /> Grade
-                        </button>
+                        {sub.github_url && (
+                          <p className="caption-2" style={{ margin: "4px 0" }}>
+                            GitHub: <a href={sub.github_url} target="_blank" rel="noreferrer">{sub.github_url}</a>
+                          </p>
+                        )}
+                        {sub.submission_url && (
+                          <p className="caption-2" style={{ margin: "4px 0" }}>
+                            File: <a href={sub.submission_url} target="_blank" rel="noreferrer">{sub.submission_file_name || "Download deliverable"}</a>
+                          </p>
+                        )}
+                        {sub.notes && (
+                          <p className="caption-2 muted" style={{ margin: "4px 0" }}>
+                            Notes: {sub.notes}
+                          </p>
+                        )}
+                        <div className="row-gap" style={{ marginTop: 8 }}>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            placeholder="Score"
+                            className="input"
+                            style={{ width: 90 }}
+                            value={reviewDraft[sub.submission_id]?.score ?? sub.score ?? 90}
+                            onChange={(e) =>
+                              setReviewDraft({
+                                ...reviewDraft,
+                                [sub.submission_id]: {
+                                  ...(reviewDraft[sub.submission_id] || {}),
+                                  score: e.target.value,
+                                },
+                              })
+                            }
+                          />
+                          <input
+                            placeholder="Tutor feedback..."
+                            className="input"
+                            style={{ flex: 1 }}
+                            value={reviewDraft[sub.submission_id]?.feedback ?? sub.feedback ?? ""}
+                            onChange={(e) =>
+                              setReviewDraft({
+                                ...reviewDraft,
+                                [sub.submission_id]: {
+                                  ...(reviewDraft[sub.submission_id] || {}),
+                                  feedback: e.target.value,
+                                },
+                              })
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => handleReviewSubmission(sub.submission_id)}
+                            disabled={busy}
+                          >
+                            <ClipboardText size={16} /> Grade
+                          </button>
+                        </div>
                       </div>
+                    );
+                  };
+
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      {userGroups.map((group) => {
+                        const latest = group.items[0];
+                        const older = group.items.slice(1);
+                        const isExpanded = Boolean(expandedSubmissionUsers[group.student_id]);
+                        return (
+                          <div key={group.student_id} className="card" style={{ background: "var(--surface-alt)", padding: 16 }}>
+                            <div className="row-between" style={{ marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
+                              <div>
+                                <strong>{group.student_name} ({group.student_id})</strong>
+                                <div className="caption-2 muted">
+                                  Latest submission shown · {group.items.length}{" "}
+                                  {group.items.length === 1 ? "submission" : "total submissions"}
+                                </div>
+                              </div>
+                              {older.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline"
+                                  style={{ padding: "8px 12px" }}
+                                  aria-expanded={isExpanded}
+                                  onClick={() =>
+                                    setExpandedSubmissionUsers((prev) => ({
+                                      ...prev,
+                                      [group.student_id]: !prev[group.student_id],
+                                    }))
+                                  }
+                                >
+                                  <CaretDown
+                                    size={14}
+                                    style={{
+                                      transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
+                                      transition: "transform 200ms var(--ease-curve)",
+                                    }}
+                                  />
+                                  {isExpanded
+                                    ? `Hide Previous (${older.length})`
+                                    : `Previous Submissions (${older.length})`}
+                                </button>
+                              )}
+                            </div>
+
+                            {renderSubmissionItem(latest, false)}
+
+                            {isExpanded && older.length > 0 && (
+                              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
+                                {older.map((oldSub) => renderSubmissionItem(oldSub, true))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                  ));
+                  );
                 })()}
               </div>
             </div>

@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.dependencies import get_db
+from app.dependencies import get_db, get_storage
 from app.models.schemas import (
     AssessmentAttemptOut,
     AssessmentAttemptRequest,
@@ -11,13 +11,14 @@ from app.models.schemas import (
     TutorPermission,
     VideoProgressUpdate,
 )
-from app.services.db_service import DatabaseService, dedupe_submissions, utc_now_iso
+from app.services.db_service import DatabaseService, enrich_submissions_with_schedule, utc_now_iso
 from app.services.permissions import (
     get_current_student,
     get_current_tutor,
     require_course_permission,
 )
 from app.services.publishing_service import get_total_course_lessons_count
+from app.services.storage_service import StorageService
 
 router = APIRouter(tags=["Progress"])
 
@@ -27,11 +28,14 @@ def get_tutor_course_progress(
     course_id: str,
     tutor=Depends(get_current_tutor),
     db: DatabaseService = Depends(get_db),
+    storage: StorageService = Depends(get_storage),
 ):
     """View student progress and submission records for an assigned course."""
     require_course_permission(db, tutor["tutor_id"], course_id, TutorPermission.VIEW_PROGRESS)
     progress_records = db.list_course_progress(course_id)
-    submissions = dedupe_submissions(db.list_submissions_by_course(course_id))
+    submissions = enrich_submissions_with_schedule(db, db.list_submissions_by_course(course_id))
+    for sub in submissions:
+        sub["submission_url"] = storage.get_delivery_url(sub.get("submission_s3_key"))
     lessons = db.list_lessons_by_course(course_id)
     published_lessons = [
         l

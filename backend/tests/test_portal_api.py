@@ -847,8 +847,8 @@ async def test_role_based_login_and_me(client):
 
 
 @pytest.mark.asyncio
-async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
-    """Submitting the same assignment multiple times or having legacy rows yields one submission per student/assignment."""
+async def test_user_submission_history_and_week_day_metadata(client):
+    """Submissions keep per-user history newest first and attach week/day numbers and titles."""
     http, db = client
     headers_a = {"X-Tutor-Id": "tutor-a"}
     student_headers = {"X-Student-Id": "student-dup", "X-Student-Name": "Dup Tester"}
@@ -875,8 +875,8 @@ async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
                 "course_id": "course-genai",
                 "week_id": w1["week_id"],
                 "day_id": d1["day_id"],
-                "title": "Dedup Lesson",
-                "description": "Test deduplication",
+                "title": "Prompt Intro",
+                "description": "Test week/day metadata",
                 "video": {"s3_key": "courses/course-genai/videos/v.mp4", "title": "v"},
             },
         )
@@ -886,7 +886,7 @@ async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
             f"/api/tutor/assignments/lesson/{lesson['lesson_id']}",
             headers=headers_a,
             json={
-                "title": "Lab Task",
+                "title": "Lab Task 1",
                 "instructions": "Submit PR link",
                 "submission_formats": ["GitHub URL"],
                 "due_at": "2026-12-25T18:00:00Z",
@@ -898,7 +898,7 @@ async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
     await http.post(f"/api/reviewer/publishing/lessons/{lesson['lesson_id']}/approve", json={})
     await http.post(f"/api/tutor/publishing/lessons/{lesson['lesson_id']}/publish", headers=headers_a)
 
-    # First submission
+    # First submission carries week/day numbers and titles
     first = await http.post(
         "/api/student/assignments/submit",
         headers=student_headers,
@@ -909,9 +909,12 @@ async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
         },
     )
     assert first.status_code == 200
-    first_id = first.json()["submission"]["submission_id"]
+    first_sub = first.json()["submission"]
+    assert first_sub["week_number"] == 1
+    assert first_sub["day_number"] == 1
+    assert first_sub["assignment_title"] == "Lab Task 1"
 
-    # Second submission for same student + assignment updates in place without creating duplicate
+    # Second submission creates a new submission record while preserving older one underneath
     second = await http.post(
         "/api/student/assignments/submit",
         headers=student_headers,
@@ -922,12 +925,12 @@ async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
         },
     )
     assert second.status_code == 200
-    assert second.json()["submission"]["submission_id"] == first_id
+    assert second.json()["submission"]["submission_id"] != first_sub["submission_id"]
 
-    # Seed a legacy stale duplicate directly into DB to verify read-side deduplication in Tutor progress
+    # Seed a legacy row missing week_number/day_number to verify read-side backfill
     db.put_submission(
         {
-            "submission_id": "sub-legacy-dup",
+            "submission_id": "sub-legacy-oldest",
             "assignment_id": assignment["assignment_id"],
             "lesson_id": lesson["lesson_id"],
             "course_id": "course-genai",
@@ -943,12 +946,16 @@ async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
     progress_res = await http.get("/api/tutor/progress/course/course-genai", headers=headers_a)
     assert progress_res.status_code == 200
     subs = progress_res.json()["submissions"]
-    assert len(subs) == 1
+    assert len(subs) == 3
     assert subs[0]["github_url"] == "https://github.com/org/second"
+    assert subs[-1]["week_number"] == 1
+    assert subs[-1]["day_number"] == 1
+    assert subs[-1]["assignment_title"] == "Lab Task 1"
 
-    subs_res = await http.get("/api/tutor/assignments/course/course-genai/submissions", headers=headers_a)
-    assert subs_res.status_code == 200
-    assert len(subs_res.json()["submissions"]) == 1
+    student_subs = await http.get("/api/student/submissions", headers=student_headers)
+    assert student_subs.status_code == 200
+    assert len(student_subs.json()["submissions"]) == 3
+    assert student_subs.json()["submissions"][0]["week_number"] == 1
 
 
 @pytest.mark.asyncio
