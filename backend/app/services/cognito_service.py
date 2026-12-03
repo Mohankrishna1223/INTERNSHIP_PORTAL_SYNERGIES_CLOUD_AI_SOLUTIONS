@@ -20,6 +20,7 @@ class CognitoService:
 
     def __init__(self, client=None):
         self._settings = get_settings()
+        self._injected_client = client
         self._client = client
         self._admin_client = None
 
@@ -35,10 +36,11 @@ class CognitoService:
         return self._client
 
     def _get_admin_client(self):
-        if self._client is not None:
-            return self._client
+        if self._injected_client is not None:
+            return self._injected_client
         if self._admin_client is None:
             kwargs = _boto_kwargs(ignore_dynamodb_endpoint=True)
+            kwargs.pop("endpoint_url", None)
             region = (self._settings.cognito_region or self._settings.aws_region or "ap-south-2").strip()
             kwargs["region_name"] = region
             self._admin_client = boto3.client("cognito-idp", **kwargs)
@@ -150,7 +152,7 @@ class CognitoService:
             (self._settings.aws_access_key_id or "").strip()
             and (self._settings.aws_secret_access_key or "").strip()
         )
-        if has_aws_creds or self._client is not None:
+        if has_aws_creds or self._injected_client is not None:
             admin_client = self._get_admin_client()
             if hasattr(admin_client, "admin_create_user") and hasattr(admin_client, "admin_set_user_password"):
                 try:
@@ -187,7 +189,12 @@ class CognitoService:
                         ) from exc
                     if code in ("InvalidPasswordException", "InvalidParameterException"):
                         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
-                    if code not in ("AccessDeniedException", "UnrecognizedClientException", "NotAuthorizedException"):
+                    if code not in (
+                        "AccessDeniedException",
+                        "UnrecognizedClientException",
+                        "NotAuthorizedException",
+                        "MissingAuthenticationTokenException",
+                    ):
                         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
                 except BotoCoreError:
                     pass

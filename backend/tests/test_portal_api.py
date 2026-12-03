@@ -1464,3 +1464,16 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     )
     assert blocked_tutor_login.status_code == 403
 
+
+def test_cognito_admin_client_stays_signed_after_public_client_init():
+    """Calling _get_client() (UNSIGNED) must never overwrite _get_admin_client() SigV4 signing."""
+    from botocore import UNSIGNED
+    from app.services.cognito_service import CognitoService
+
+    service = CognitoService()
+    public_client = service._get_client()
+    admin_client = service._get_admin_client()
+    assert public_client is not admin_client
+    assert public_client._client_config.signature_version == UNSIGNED
+    assert admin_client._client_config.signature_version != UNSIGNED
+
