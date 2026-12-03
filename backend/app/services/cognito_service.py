@@ -1,0 +1,223 @@
+"""AWS Cognito client service for user sign-up, OTP email verification, and sign-in."""
+
+import base64
+import hashlib
+import hmac
+from typing import Any, Dict
+
+import boto3
+from botocore import UNSIGNED
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import HTTPException, status
+
+from app.config import get_settings
+
+
+class CognitoService:
+    """Wraps AWS Cognito public App Client flows (no IAM credentials required)."""
+
+    def __init__(self, client=None):
+        self._settings = get_settings()
+        self._client = client
+
+    def _get_client(self):
+        if self._client is not None:
+            return self._client
+        region = (self._settings.cognito_region or self._settings.aws_region or "ap-south-2").strip()
+        self._client = boto3.client(
+            "cognito-idp",
+            region_name=region,
+            config=Config(signature_version=UNSIGNED),
+        )
+        return self._client
+
+    def _require_configured(self) -> tuple[str, str]:
+        pool_id = (self._settings.cognito_user_pool_id or "").strip()
+        client_id = (self._settings.cognito_client_id or "").strip()
+        if not pool_id or not client_id:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "AWS Cognito is not configured yet. Set COGNITO_USER_POOL_ID and "
+                    "COGNITO_CLIENT_ID in environment variables."
+                ),
+            )
+        return pool_id, client_id
+
+    def _secret_hash(self, username: str) -> str | None:
+        secret = (self._settings.cognito_client_secret or "").strip()
+        if not secret:
+            return None
+        _, client_id = self._require_configured()
+        dig = hmac.new(
+            secret.encode("utf-8"),
+            f"{username}{client_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+        return base64.b64encode(dig).decode("utf-8")
+
+    def sign_up(self, email: str, password: str, name: str) -> Dict[str, Any]:
+        """Register a new user in AWS Cognito and trigger email OTP verification."""
+        _, client_id = self._require_configured()
+        normalized_email = email.strip().lower()
+        params: Dict[str, Any] = {
+            "ClientId": client_id,
+            "Username": normalized_email,
+            "Password": password,
+            "UserAttributes": [
+                {"Name": "email", "Value": normalized_email},
+                {"Name": "name", "Value": name.strip()},
+            ],
+        }
+        secret_hash = self._secret_hash(normalized_email)
+        if secret_hash:
+            params["SecretHash"] = secret_hash
+
+        try:
+            resp = self._get_client().sign_up(**params)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "CognitoError")
+            msg = exc.response.get("Error", {}).get("Message", str(exc))
+            if code == "UsernameExistsException":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email already exists in Cognito. Sign in or confirm your OTP code.",
+                ) from exc
+            if code in ("InvalidPasswordException", "InvalidParameterException"):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
+        except BotoCoreError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        return {
+            "user_sub": resp.get("UserSub", normalized_email),
+            "user_confirmed": bool(resp.get("UserConfirmed", False)),
+            "delivery": resp.get("CodeDeliveryDetails", {}),
+        }
+
+    def confirm_sign_up(self, email: str, code: str) -> Dict[str, Any]:
+        """Confirm email address using the OTP code emailed by AWS Cognito."""
+        _, client_id = self._require_configured()
+        normalized_email = email.strip().lower()
+        params: Dict[str, Any] = {
+            "ClientId": client_id,
+            "Username": normalized_email,
+            "ConfirmationCode": code.strip(),
+        }
+        secret_hash = self._secret_hash(normalized_email)
+        if secret_hash:
+            params["SecretHash"] = secret_hash
+
+        try:
+            self._get_client().confirm_sign_up(**params)
+        except ClientError as exc:
+            code_err = exc.response.get("Error", {}).get("Code", "CognitoError")
+            msg = exc.response.get("Error", {}).get("Message", str(exc))
+            if code_err in ("CodeMismatchException", "ExpiredCodeException", "NotAuthorizedException"):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
+            if code_err == "UserNotFoundException":
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg) from exc
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
+        except BotoCoreError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        return {"email": normalized_email, "confirmed": True}
+
+    def resend_confirmation_code(self, email: str) -> Dict[str, Any]:
+        """Resend Cognito email OTP confirmation code."""
+        _, client_id = self._require_configured()
+        normalized_email = email.strip().lower()
+        params: Dict[str, Any] = {
+            "ClientId": client_id,
+            "Username": normalized_email,
+        }
+        secret_hash = self._secret_hash(normalized_email)
+        if secret_hash:
+            params["SecretHash"] = secret_hash
+
+        try:
+            resp = self._get_client().resend_confirmation_code(**params)
+        except ClientError as exc:
+            msg = exc.response.get("Error", {}).get("Message", str(exc))
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
+        except BotoCoreError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        return {"email": normalized_email, "delivery": resp.get("CodeDeliveryDetails", {})}
+
+    def sign_in(self, email: str, password: str) -> Dict[str, Any]:
+        """Authenticate email + password with Cognito USER_PASSWORD_AUTH and validate email_verified."""
+        _, client_id = self._require_configured()
+        normalized_email = email.strip().lower()
+        auth_params: Dict[str, str] = {
+            "USERNAME": normalized_email,
+            "PASSWORD": password,
+        }
+        secret_hash = self._secret_hash(normalized_email)
+        if secret_hash:
+            auth_params["SECRET_HASH"] = secret_hash
+
+        client = self._get_client()
+        try:
+            auth_resp = client.initiate_auth(
+                ClientId=client_id,
+                AuthFlow="USER_PASSWORD_AUTH",
+                AuthParameters=auth_params,
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "CognitoError")
+            msg = exc.response.get("Error", {}).get("Message", str(exc))
+            if code == "UserNotConfirmedException":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "message": "Email not verified yet. Enter the verification code sent by AWS Cognito.",
+                        "code": "USER_NOT_CONFIRMED",
+                    },
+                ) from exc
+            if code in ("NotAuthorizedException", "UserNotFoundException"):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid Cognito email or password.",
+                ) from exc
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
+        except BotoCoreError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        if auth_resp.get("ChallengeName"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Cognito authentication challenge required: {auth_resp['ChallengeName']}",
+            )
+
+        access_token = auth_resp.get("AuthenticationResult", {}).get("AccessToken")
+        if not access_token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Cognito did not return an AccessToken.",
+            )
+
+        try:
+            user_info = client.get_user(AccessToken=access_token)
+        except ClientError as exc:
+            msg = exc.response.get("Error", {}).get("Message", str(exc))
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=msg) from exc
+
+        attrs = {a["Name"]: a["Value"] for a in user_info.get("UserAttributes", [])}
+        email_verified = str(attrs.get("email_verified", "false")).lower() == "true"
+        if not email_verified:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "message": "Email verification is required in AWS Cognito before portal sign-in.",
+                    "code": "EMAIL_NOT_VERIFIED",
+                },
+            )
+
+        return {
+            "sub": attrs.get("sub", normalized_email),
+            "email": (attrs.get("email") or normalized_email).strip().lower(),
+            "name": attrs.get("name") or normalized_email.split("@")[0],
+            "email_verified": True,
+        }

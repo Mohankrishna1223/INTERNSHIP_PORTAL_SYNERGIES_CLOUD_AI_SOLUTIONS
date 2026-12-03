@@ -1,16 +1,21 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowsClockwise,
+  CheckCircle,
   ClipboardText,
   GraduationCap,
   List,
+  Lock,
   Moon,
   Shield,
+  ShieldCheck,
   SignOut,
   Sun,
   UserCircle,
   X,
 } from "@phosphor-icons/react";
 import { portalApi } from "./api";
+import CognitoAuthPage from "./components/CognitoAuthPage";
 import { FloatingDotsLoader } from "./components/LoadingStates";
 import LoginPage from "./components/LoginPage";
 import { PortalFooter } from "./components/PortalDesignBlocks";
@@ -26,6 +31,8 @@ const ROLE_ROUTES = {
   tutor: "/tutor",
   approvals: "/approvals",
 };
+
+const UNAUTH_ROUTES = ["/login", "/cognito-login"];
 
 const ROLE_META = {
   student: {
@@ -72,6 +79,7 @@ export default function App() {
   });
   const [authSession, setAuthSession] = useState(() => readStoredSession());
   const [verifyingSession, setVerifyingSession] = useState(() => Boolean(readStoredSession()?.token));
+  const [refreshingAccess, setRefreshingAccess] = useState(false);
   const [showProfilePage, setShowProfilePage] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("synergy_theme") || "light");
   const [settingsVersion, setSettingsVersion] = useState(0);
@@ -88,13 +96,31 @@ export default function App() {
 
   async function refreshApprovalCount() {
     try {
-      const [pubRes, appRes] = await Promise.all([
+      const [pubRes, appRes, userRes] = await Promise.all([
         portalApi.listPublishRequests(),
         portalApi.listApplicationRequests(),
+        portalApi.listUserAccessRequests(),
       ]);
-      setPendingApprovalCount((pubRes.pending_count ?? 0) + (appRes.pending_count ?? 0));
+      setPendingApprovalCount(
+        (pubRes.pending_count ?? 0) + (appRes.pending_count ?? 0) + (userRes.pending_count ?? 0)
+      );
     } catch {
       // Keep UI responsive even if backend counts fail briefly
+    }
+  }
+
+  async function handleRefreshAccessStatus() {
+    if (!authSession?.token || refreshingAccess) return;
+    setRefreshingAccess(true);
+    try {
+      const res = await portalApi.getAuthMe(authSession.token);
+      const nextSession = { token: authSession.token, user: res.user };
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession));
+      setAuthSession(nextSession);
+    } catch {
+      handleLogout();
+    } finally {
+      setRefreshingAccess(false);
     }
   }
 
@@ -148,7 +174,7 @@ export default function App() {
       if (Object.values(ROLE_ROUTES).includes(routePath)) {
         setIntendedPath(routePath);
       }
-      if (routePath !== "/login") {
+      if (!UNAUTH_ROUTES.includes(routePath)) {
         navigateTo("/login", { replace: true });
       }
       return;
@@ -176,13 +202,14 @@ export default function App() {
   }
 
   function handleLogout() {
+    const returnPath = authUser?.auth_provider === "cognito" ? "/cognito-login" : "/login";
     localStorage.removeItem(AUTH_STORAGE_KEY);
     setAuthSession(null);
     setShowProfilePage(false);
     setMobileMenuOpen(false);
     setPendingApprovalCount(0);
     setIntendedPath("");
-    navigateTo("/login", { replace: true });
+    navigateTo(returnPath, { replace: true });
   }
 
   function handleToggleTheme() {
@@ -229,6 +256,11 @@ export default function App() {
         }
       : null;
 
+  const isCognitoPendingApproval =
+    Boolean(authUser) &&
+    authUser.auth_provider === "cognito" &&
+    authUser.portal_access_status !== "approved";
+
   const roleMeta = activeRole ? ROLE_META[activeRole] : null;
   const RoleIcon = roleMeta?.Icon || Shield;
 
@@ -251,7 +283,11 @@ export default function App() {
             <div>
               <div className="brand-title">Synergy Cloud AI Solutions</div>
               <div className="brand-sub">
-                {roleMeta ? roleMeta.subtitle : "Internship Learning Portal · Secure Portal Sign In"}
+                {roleMeta
+                  ? roleMeta.subtitle
+                  : routePath === "/cognito-login"
+                  ? "Internship Learning Portal · AWS Cognito Verification"
+                  : "Internship Learning Portal · Secure Portal Sign In"}
               </div>
             </div>
           </div>
@@ -277,7 +313,7 @@ export default function App() {
                   {activeUserState.name || authUser.name}
                 </span>
 
-                {(activeRole === "student" || activeRole === "tutor") && (
+                {(activeRole === "student" || activeRole === "tutor") && !isCognitoPendingApproval && (
                   <button
                     type="button"
                     className="profile-trigger-btn"
@@ -304,7 +340,22 @@ export default function App() {
               </div>
             ) : (
               <div className="desktop-nav-controls">
-                <span className="badge badge-info">Portal Sign In</span>
+                <div className="mode-switch">
+                  <button
+                    type="button"
+                    className={`mode-btn ${routePath !== "/cognito-login" ? "active" : ""}`}
+                    onClick={() => navigateTo("/login")}
+                  >
+                    Prototype Login
+                  </button>
+                  <button
+                    type="button"
+                    className={`mode-btn ${routePath === "/cognito-login" ? "active" : ""}`}
+                    onClick={() => navigateTo("/cognito-login")}
+                  >
+                    <ShieldCheck size={16} /> Cognito Sign In
+                  </button>
+                </div>
               </div>
             )}
 
@@ -320,37 +371,35 @@ export default function App() {
               </span>
             </button>
 
-            {authUser && (
-              <button
-                type="button"
-                className="mobile-menu-toggle"
-                aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
-                aria-expanded={mobileMenuOpen}
-                onClick={() => setMobileMenuOpen((prev) => !prev)}
-              >
-                <span className={`menu-toggle-icon ${mobileMenuOpen ? "open" : ""}`}>
-                  {mobileMenuOpen ? <X size={18} /> : <List size={18} />}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="mobile-menu-toggle"
+              aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+            >
+              <span className={`menu-toggle-icon ${mobileMenuOpen ? "open" : ""}`}>
+                {mobileMenuOpen ? <X size={18} /> : <List size={18} />}
+              </span>
+            </button>
           </div>
         </nav>
       </div>
 
-      {authUser && (
-        <div className={`mobile-nav-panel ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
-          <div>
-            <div className="row-between" style={{ marginBottom: 24 }}>
-              <div className="title-2">{roleMeta?.title || "Navigation"}</div>
-              <button
-                type="button"
-                className="btn btn-outline"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label="Close navigation menu"
-              >
-                <X size={16} /> Close
-              </button>
-            </div>
+      <div className={`mobile-nav-panel ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
+        <div>
+          <div className="row-between" style={{ marginBottom: 24 }}>
+            <div className="title-2">{authUser ? roleMeta?.title || "Navigation" : "Portal Sign In"}</div>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close navigation menu"
+            >
+              <X size={16} /> Close
+            </button>
+          </div>
+          {authUser ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <button
                 type="button"
@@ -365,7 +414,7 @@ export default function App() {
                 {activeRole === "approvals" && ` (${pendingApprovalCount})`}
               </button>
 
-              {(activeRole === "student" || activeRole === "tutor") && (
+              {(activeRole === "student" || activeRole === "tutor") && !isCognitoPendingApproval && (
                 <button
                   type="button"
                   className={`nav-item mobile-nav-item ${showProfilePage ? "active" : ""}`}
@@ -396,15 +445,105 @@ export default function App() {
                 <SignOut size={16} /> Log Out
               </button>
             </div>
-          </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <button
+                type="button"
+                className={`nav-item mobile-nav-item ${routePath !== "/cognito-login" ? "active" : ""}`}
+                style={{ animationDelay: "0ms" }}
+                onClick={() => {
+                  navigateTo("/login");
+                  setMobileMenuOpen(false);
+                }}
+              >
+                Prototype Login (/login)
+              </button>
+              <button
+                type="button"
+                className={`nav-item mobile-nav-item ${routePath === "/cognito-login" ? "active" : ""}`}
+                style={{ animationDelay: "60ms" }}
+                onClick={() => {
+                  navigateTo("/cognito-login");
+                  setMobileMenuOpen(false);
+                }}
+              >
+                <ShieldCheck size={18} /> Cognito Sign In (/cognito-login)
+              </button>
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       <main id="main-content">
         {verifyingSession ? (
           <FloatingDotsLoader fullPage label="Verifying Portal Session..." />
         ) : !authUser ? (
-          <LoginPage intendedPath={intendedPath} onLoginSuccess={handleLoginSuccess} />
+          routePath === "/cognito-login" ? (
+            <CognitoAuthPage
+              onLoginSuccess={handleLoginSuccess}
+              onOpenPrototypeLogin={() => navigateTo("/login")}
+            />
+          ) : (
+            <LoginPage intendedPath={intendedPath} onLoginSuccess={handleLoginSuccess} />
+          )
+        ) : isCognitoPendingApproval ? (
+          <div className="student-shell reveal-up">
+            <div className="card">
+              <div className="row-between" style={{ marginBottom: 16, gap: 12, flexWrap: "wrap" }}>
+                <div className="row-gap">
+                  <span className="badge badge-published">
+                    <CheckCircle size={12} /> Email Verified (AWS Cognito)
+                  </span>
+                  <span
+                    className={`badge ${
+                      authUser.portal_access_status === "rejected"
+                        ? "badge-unpublished"
+                        : "badge-ready_to_publish"
+                    }`}
+                  >
+                    <Lock size={12} />{" "}
+                    {authUser.portal_access_status === "rejected"
+                      ? "Portal Access Declined"
+                      : "Pending Reviewer Approval"}
+                  </span>
+                </div>
+                <div className="row-gap">
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={handleRefreshAccessStatus}
+                    disabled={refreshingAccess}
+                  >
+                    <ArrowsClockwise size={16} />{" "}
+                    {refreshingAccess ? "Checking..." : "Refresh Access Status"}
+                  </button>
+                  <button type="button" className="btn btn-outline" onClick={handleLogout}>
+                    <SignOut size={16} /> Log Out
+                  </button>
+                </div>
+              </div>
+
+              <h1 className="heading-5" style={{ marginBottom: 8 }}>
+                {authUser.portal_access_status === "rejected"
+                  ? "Portal access was declined"
+                  : "Waiting for Approval Reviewer"}
+              </h1>
+              <p className="body-6 muted" style={{ margin: "0 0 16px" }}>
+                Signed in as <strong>{authUser.name}</strong> ({authUser.email}). You cannot enroll in internships or open courses until an Approval Reviewer grants portal access on the Approvals page.
+              </p>
+
+              <div
+                className={`alert ${
+                  authUser.portal_access_status === "rejected" ? "alert-error" : "alert-warning"
+                }`}
+              >
+                <Lock size={16} style={{ verticalAlign: "middle", marginRight: 8 }} />
+                {authUser.portal_access_status === "rejected"
+                  ? "Your account request was declined by the Approval Reviewer. Contact support or an administrator."
+                  : "Once the Reviewer approves your registration under User Access on the Approvals portal, click Refresh Access Status above."}
+              </div>
+            </div>
+          </div>
         ) : showProfilePage && (activeRole === "student" || activeRole === "tutor") ? (
           <ProfileSettingsPage
             key={`${activeRole}-${activeUserId}-${settingsVersion}`}

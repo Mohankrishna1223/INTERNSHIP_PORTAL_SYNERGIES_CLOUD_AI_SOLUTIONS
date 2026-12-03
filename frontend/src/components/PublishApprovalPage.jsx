@@ -9,6 +9,8 @@ import {
   GraduationCap,
   Lock,
   PlayCircle,
+  ShieldCheck,
+  Users,
   WarningCircle,
   XCircle,
 } from "@phosphor-icons/react";
@@ -26,11 +28,13 @@ export default function PublishApprovalPage({
   reviewerName = "Curriculum Approver",
   onRequestsChanged,
 }) {
-  const [sectionTab, setSectionTab] = useState("applications"); // "applications" | "publish"
+  const [sectionTab, setSectionTab] = useState("applications"); // "users" | "applications" | "publish"
   const [requests, setRequests] = useState([]);
   const [applications, setApplications] = useState([]);
+  const [portalUsers, setPortalUsers] = useState([]);
   const [publishPendingCount, setPublishPendingCount] = useState(0);
   const [appPendingCount, setAppPendingCount] = useState(0);
+  const [userPendingCount, setUserPendingCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [filterMode, setFilterMode] = useState("pending"); // "pending" | "all"
   const [suggestionByLesson, setSuggestionByLesson] = useState({});
@@ -40,17 +44,21 @@ export default function PublishApprovalPage({
   async function loadAllApprovals() {
     setLoading(true);
     try {
-      const [pubData, appData] = await Promise.all([
+      const [pubData, appData, userData] = await Promise.all([
         portalApi.listPublishRequests(),
         portalApi.listApplicationRequests(),
+        portalApi.listUserAccessRequests(),
       ]);
       const pCount = pubData.pending_count ?? 0;
       const aCount = appData.pending_count ?? 0;
+      const uCount = userData.pending_count ?? 0;
       setRequests(pubData.requests || []);
       setApplications(appData.applications || []);
+      setPortalUsers(userData.users || []);
       setPublishPendingCount(pCount);
       setAppPendingCount(aCount);
-      onRequestsChanged?.(pCount + aCount);
+      setUserPendingCount(uCount);
+      onRequestsChanged?.(pCount + aCount + uCount);
     } catch (err) {
       setBanner({ type: "error", text: err.message || "Failed to load approval requests." });
     } finally {
@@ -159,6 +167,50 @@ export default function PublishApprovalPage({
     }
   }
 
+  async function handleApproveUserAccess(userItem) {
+    setBanner(null);
+    setActionProgress({
+      title: "Granting Portal Access...",
+      subtitle: `Approving Cognito learner ${userItem.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.approveUserAccess(userItem.user_id, reviewerName);
+      setActionProgress((prev) => (prev ? { ...prev, percent: 90 } : prev));
+      await loadAllApprovals();
+      setBanner({
+        type: "success",
+        text: `Granted portal access to ${userItem.name} (${userItem.email}). They can now enroll in internships.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleRejectUserAccess(userItem) {
+    setBanner(null);
+    setActionProgress({
+      title: "Updating Portal Access...",
+      subtitle: `Declining portal access for ${userItem.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.rejectUserAccess(userItem.user_id, reviewerName);
+      setActionProgress((prev) => (prev ? { ...prev, percent: 90 } : prev));
+      await loadAllApprovals();
+      setBanner({
+        type: "warning",
+        text: `Declined portal access for ${userItem.name}. Internship enrollment remains blocked.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
   const visibleRequests =
     filterMode === "pending"
       ? requests.filter((r) => r.approval_status === "pending")
@@ -168,6 +220,11 @@ export default function PublishApprovalPage({
     filterMode === "pending"
       ? applications.filter((a) => a.status === "pending")
       : applications;
+
+  const visibleUsers =
+    filterMode === "pending"
+      ? portalUsers.filter((u) => (u.portal_access_status || "pending") === "pending")
+      : portalUsers;
 
   return (
     <div className="student-shell reveal-up">
@@ -179,18 +236,25 @@ export default function PublishApprovalPage({
                 <ClipboardText size={14} /> Approval Center
               </span>
               <span className="badge badge-ready_to_publish">
-                {publishPendingCount + appPendingCount} Pending Total
+                {publishPendingCount + appPendingCount + userPendingCount} Pending Total
               </span>
             </div>
             <h1 className="heading-5" style={{ marginTop: 4, marginBottom: 4 }}>
               Approvals Queue
             </h1>
             <p className="muted" style={{ margin: 0 }}>
-              Approve student course enrollment requests and tutor Ready to Publish lessons.
+              Approve verified Cognito user registrations, student course enrollments, and Ready to Publish lessons.
             </p>
           </div>
           <div className="row-gap" style={{ flexWrap: "wrap" }}>
             <div className="student-tabs">
+              <button
+                type="button"
+                className={`student-tab ${sectionTab === "users" ? "active" : ""}`}
+                onClick={() => setSectionTab("users")}
+              >
+                <Users size={14} /> User Access ({userPendingCount})
+              </button>
               <button
                 type="button"
                 className={`student-tab ${sectionTab === "applications" ? "active" : ""}`}
@@ -248,6 +312,78 @@ export default function PublishApprovalPage({
         <div className="card">
           <FloatingDotsLoader inline label="Loading Approval Requests..." />
         </div>
+      ) : sectionTab === "users" ? (
+        visibleUsers.length === 0 ? (
+          <div className="card">
+            <p className="muted" style={{ margin: 0 }}>
+              {filterMode === "pending"
+                ? "No pending Cognito user portal access requests right now."
+                : "No Cognito users have registered yet."}
+            </p>
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {visibleUsers.map((userItem) => {
+              const accessStatus = userItem.portal_access_status || "pending";
+              const badgeCfg = APPROVAL_BADGES[accessStatus] || APPROVAL_BADGES.pending;
+              const isPending = accessStatus === "pending";
+              return (
+                <div key={userItem.user_id} className="card">
+                  <div className="row-between" style={{ marginBottom: 8, gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <div className="row-gap" style={{ marginBottom: 8 }}>
+                        <span className="badge badge-info">
+                          <ShieldCheck size={12} />{" "}
+                          {userItem.email_verified ? "Email Verified (Cognito)" : "OTP Pending"}
+                        </span>
+                        <span className={`badge ${badgeCfg.className}`}>{badgeCfg.label}</span>
+                        {accessStatus !== "approved" && (
+                          <span className="badge badge-draft">
+                            <Lock size={12} /> Portal Access Locked
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="card-title" style={{ margin: "4px 0" }}>
+                        {userItem.name}
+                      </h2>
+                      <div className="caption-2 muted">
+                        {userItem.email} · Registered at {userItem.created_at}
+                      </div>
+                    </div>
+                  </div>
+
+                  {userItem.reviewed_by && (
+                    <p className="caption-2 muted" style={{ margin: "0 0 12px" }}>
+                      Reviewed by <strong>{userItem.reviewed_by}</strong> at {userItem.reviewed_at}
+                    </p>
+                  )}
+
+                  <div className="row-gap" style={{ flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-success"
+                      onClick={() => handleApproveUserAccess(userItem)}
+                      disabled={Boolean(actionProgress) || accessStatus === "approved"}
+                    >
+                      <CheckCircle size={16} />{" "}
+                      {accessStatus === "approved" ? "Portal Access Approved" : "Approve Portal Access"}
+                    </button>
+                    {isPending && (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => handleRejectUserAccess(userItem)}
+                        disabled={Boolean(actionProgress)}
+                      >
+                        <XCircle size={16} /> Decline Access
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
       ) : sectionTab === "applications" ? (
         visibleApplications.length === 0 ? (
           <div className="card">

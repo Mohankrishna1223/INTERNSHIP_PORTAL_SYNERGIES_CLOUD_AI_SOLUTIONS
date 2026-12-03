@@ -445,3 +445,64 @@ def reject_student_application(
     }
     db.put_application(updated)
     return {"application": updated}
+
+
+# ----------------------------------------------------------------------
+# Reviewer Portal Access Approvals (Cognito-verified user registrations)
+# ----------------------------------------------------------------------
+@router.get("/api/reviewer/users")
+def list_portal_users_for_approval(db: DatabaseService = Depends(get_db)):
+    """List Cognito-registered portal users awaiting Reviewer portal access approval."""
+    users = db.list_portal_users()
+    order_rank = {"pending": 0, "rejected": 1, "approved": 2}
+    users.sort(key=lambda u: order_rank.get(u.get("portal_access_status", "pending"), 9))
+    pending_count = sum(1 for u in users if u.get("portal_access_status") == "pending")
+    return {"users": users, "pending_count": pending_count}
+
+
+@router.post("/api/reviewer/users/{user_id}/approve")
+def approve_portal_user_access(
+    user_id: str,
+    payload: ReviewDecisionRequest | None = None,
+    x_reviewer_name: str | None = Header(default="Curriculum Approver", alias="X-Reviewer-Name"),
+    db: DatabaseService = Depends(get_db),
+):
+    """Approve a Cognito-verified user's access to enroll in internships on the Student Portal."""
+    user_item = db.get_portal_user_by_id(user_id)
+    if not user_item:
+        raise HTTPException(status_code=404, detail="Registered user not found.")
+
+    reviewer_name = (x_reviewer_name or "Curriculum Approver").strip()
+    updated = {
+        **user_item,
+        "portal_access_status": "approved",
+        "reviewed_by": reviewer_name,
+        "reviewed_at": utc_now_iso(),
+        "review_note": payload.note.strip() if payload and payload.note else "",
+    }
+    db.put_portal_user(updated)
+    return {"user": updated}
+
+
+@router.post("/api/reviewer/users/{user_id}/reject")
+def reject_portal_user_access(
+    user_id: str,
+    payload: ReviewDecisionRequest | None = None,
+    x_reviewer_name: str | None = Header(default="Curriculum Approver", alias="X-Reviewer-Name"),
+    db: DatabaseService = Depends(get_db),
+):
+    """Decline a registered user's access to the internship portal."""
+    user_item = db.get_portal_user_by_id(user_id)
+    if not user_item:
+        raise HTTPException(status_code=404, detail="Registered user not found.")
+
+    reviewer_name = (x_reviewer_name or "Curriculum Approver").strip()
+    updated = {
+        **user_item,
+        "portal_access_status": "rejected",
+        "reviewed_by": reviewer_name,
+        "reviewed_at": utc_now_iso(),
+        "review_note": payload.note.strip() if payload and payload.note else "Portal access declined.",
+    }
+    db.put_portal_user(updated)
+    return {"user": updated}

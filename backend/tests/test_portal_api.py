@@ -4,12 +4,12 @@ from copy import deepcopy
 from typing import Any, Dict, List, Optional
 import uuid
 
-from fastapi import status
+from fastapi import HTTPException, status
 import httpx
 import pytest
 import pytest_asyncio
 
-from app.dependencies import get_db, get_storage
+from app.dependencies import get_cognito, get_db, get_storage
 from app.main import app
 from app.services.db_service import utc_now_iso
 
@@ -243,6 +243,25 @@ class InMemoryDB:
     def list_all_applications(self):
         return deepcopy(self.applications)
 
+    def get_portal_user(self, email: str):
+        return deepcopy(getattr(self, "portal_users", {}).get(email.strip().lower()))
+
+    def get_portal_user_by_id(self, user_id: str):
+        for u in getattr(self, "portal_users", {}).values():
+            if u.get("user_id") == user_id:
+                return deepcopy(u)
+        return None
+
+    def put_portal_user(self, user_item: Dict[str, Any]):
+        if not hasattr(self, "portal_users"):
+            self.portal_users = {}
+        email = user_item["email"].strip().lower()
+        self.portal_users[email] = deepcopy({**user_item, "email": email})
+        return deepcopy(self.portal_users[email])
+
+    def list_portal_users(self):
+        return deepcopy(list(getattr(self, "portal_users", {}).values()))
+
 
 class FakeStorage:
     """In-memory S3/CloudFront double for isolated testing."""
@@ -281,12 +300,58 @@ class FakeStorage:
         return f"https://cdn.example/{s3_key}" if s3_key else None
 
 
+class FakeCognito:
+    """In-memory AWS Cognito double for testing signup, OTP confirmation, and sign-in."""
+
+    def __init__(self):
+        self.users: Dict[str, Dict[str, Any]] = {}
+
+    def sign_up(self, email: str, password: str, name: str):
+        norm = email.strip().lower()
+        self.users[norm] = {
+            "sub": f"sub-{norm.split('@')[0]}",
+            "email": norm,
+            "name": name.strip(),
+            "password": password,
+            "confirmed": False,
+            "code": "123456",
+        }
+        return {"user_sub": self.users[norm]["sub"], "user_confirmed": False, "delivery": {}}
+
+    def confirm_sign_up(self, email: str, code: str):
+        norm = email.strip().lower()
+        user = self.users.get(norm)
+        if not user or user["code"] != code.strip():
+            raise HTTPException(status_code=400, detail="Invalid OTP code.")
+        user["confirmed"] = True
+        return {"email": norm, "confirmed": True}
+
+    def resend_confirmation_code(self, email: str):
+        return {"email": email.strip().lower(), "delivery": {}}
+
+    def sign_in(self, email: str, password: str):
+        norm = email.strip().lower()
+        user = self.users.get(norm)
+        if not user or user["password"] != password:
+            raise HTTPException(status_code=401, detail="Invalid Cognito email or password.")
+        if not user["confirmed"]:
+            raise HTTPException(status_code=403, detail="Email not verified yet.")
+        return {
+            "sub": user["sub"],
+            "email": norm,
+            "name": user["name"],
+            "email_verified": True,
+        }
+
+
 @pytest_asyncio.fixture()
 async def client():
     db = InMemoryDB()
     storage = FakeStorage()
+    cognito = FakeCognito()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_storage] = lambda: storage
+    app.dependency_overrides[get_cognito] = lambda: cognito
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as test_client:
         yield test_client, db
@@ -1016,4 +1081,100 @@ async def test_replace_video_overwrites_same_s3_key(client):
         },
     )
     assert bad_replace.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(client):
+    """Cognito signup requires OTP confirmation and Reviewer portal approval before internship enrollment."""
+    http, _db = client
+
+    # 1. Signup via Cognito
+    signup_res = await http.post(
+        "/api/auth/cognito/signup",
+        json={
+            "name": "Neha Patel",
+            "email": "neha.patel@synergiescloud.ai",
+            "password": "Password@123",
+        },
+    )
+    assert signup_res.status_code == 201
+
+    # Login before OTP confirmation is blocked
+    unverified_login = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "neha.patel@synergiescloud.ai", "password": "Password@123"},
+    )
+    assert unverified_login.status_code == 403
+
+    # 2. Confirm email OTP
+    confirm_res = await http.post(
+        "/api/auth/cognito/confirm",
+        json={"email": "neha.patel@synergiescloud.ai", "code": "123456"},
+    )
+    assert confirm_res.status_code == 200
+    assert confirm_res.json()["portal_access_status"] == "pending"
+
+    # 3. Sign in after email confirmation -> allowed to authenticate, but portal access stays pending
+    login_res = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "neha.patel@synergiescloud.ai", "password": "Password@123"},
+    )
+    assert login_res.status_code == 200
+    login_body = login_res.json()
+    user = login_body["user"]
+    assert user["auth_provider"] == "cognito"
+    assert user["email_verified"] is True
+    assert user["portal_access_status"] == "pending"
+
+    # 4. Enrollment/application is blocked until Reviewer approves portal access
+    blocked_enroll = await http.post(
+        "/api/student/applications",
+        headers={"X-Student-Id": user["user_id"], "X-Student-Name": user["name"]},
+        json={
+            "student_name": user["name"],
+            "student_email": user["email"],
+            "course_id": "course-genai",
+            "motivation": "Want to learn GenAI",
+            "portfolio_url": "https://github.com/neha",
+            "resume_drive_url": "https://drive.google.com/file/d/neha/view",
+        },
+    )
+    assert blocked_enroll.status_code == 403
+
+    # 5. Reviewer lists user access requests & approves access
+    users_res = await http.get("/api/reviewer/users")
+    assert users_res.status_code == 200
+    assert users_res.json()["pending_count"] == 1
+
+    approve_res = await http.post(
+        f"/api/reviewer/users/{user['user_id']}/approve",
+        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        json={},
+    )
+    assert approve_res.status_code == 200
+    assert approve_res.json()["user"]["portal_access_status"] == "approved"
+
+    # /api/auth/me reflects updated approved status dynamically
+    me_res = await http.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {login_body['token']}"},
+    )
+    assert me_res.status_code == 200
+    assert me_res.json()["user"]["portal_access_status"] == "approved"
+
+    # 6. Now user is allowed to apply/enroll in internships
+    allowed_enroll = await http.post(
+        "/api/student/applications",
+        headers={"X-Student-Id": user["user_id"], "X-Student-Name": user["name"]},
+        json={
+            "student_name": user["name"],
+            "student_email": user["email"],
+            "course_id": "course-genai",
+            "motivation": "Want to learn GenAI",
+            "portfolio_url": "https://github.com/neha",
+            "resume_drive_url": "https://drive.google.com/file/d/neha/view",
+        },
+    )
+    assert allowed_enroll.status_code == 201
+    assert allowed_enroll.json()["application"]["status"] == "pending"
 

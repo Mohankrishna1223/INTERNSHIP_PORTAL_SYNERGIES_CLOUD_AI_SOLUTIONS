@@ -126,6 +126,34 @@ export const portalApi = {
       headers: { Authorization: `Bearer ${token}` },
     }),
 
+  cognitoSignup: (payload) =>
+    request("/api/auth/cognito/signup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  cognitoConfirm: (payload) =>
+    request("/api/auth/cognito/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  cognitoResendCode: (email) =>
+    request("/api/auth/cognito/resend-code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    }),
+
+  cognitoLogin: (email, password) =>
+    request("/api/auth/cognito/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    }),
+
   // Public / shared
   listTutors: () => request("/api/tutors"),
   listCourses: () => request("/api/courses"),
@@ -272,6 +300,28 @@ export const portalApi = {
 
   rejectStudentApplication: (applicationId, reviewerName = "Curriculum Approver", note = "") =>
     request(`/api/reviewer/applications/${applicationId}/reject`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Reviewer-Name": reviewerName,
+      },
+      body: JSON.stringify({ note }),
+    }),
+
+  listUserAccessRequests: () => request("/api/reviewer/users"),
+
+  approveUserAccess: (userId, reviewerName = "Curriculum Approver", note = "") =>
+    request(`/api/reviewer/users/${userId}/approve`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Reviewer-Name": reviewerName,
+      },
+      body: JSON.stringify({ note }),
+    }),
+
+  rejectUserAccess: (userId, reviewerName = "Curriculum Approver", note = "") =>
+    request(`/api/reviewer/users/${userId}/reject`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

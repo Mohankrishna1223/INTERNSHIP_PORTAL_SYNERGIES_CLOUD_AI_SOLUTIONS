@@ -11,8 +11,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
-from app.dependencies import get_db
-from app.services.db_service import DatabaseService
+from app.dependencies import get_cognito, get_db
+from app.services.cognito_service import CognitoService
+from app.services.db_service import DatabaseService, utc_now_iso
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -68,6 +69,27 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1)
 
 
+class CognitoSignUpRequest(BaseModel):
+    """User sign-up payload routed to AWS Cognito."""
+
+    name: str = Field(min_length=2)
+    email: str = Field(min_length=3)
+    password: str = Field(min_length=8)
+
+
+class CognitoConfirmRequest(BaseModel):
+    """OTP confirmation payload for Cognito email validation."""
+
+    email: str = Field(min_length=3)
+    code: str = Field(min_length=4)
+
+
+class CognitoResendRequest(BaseModel):
+    """Email payload to resend Cognito confirmation OTP."""
+
+    email: str = Field(min_length=3)
+
+
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -86,6 +108,9 @@ def create_access_token(user: Dict[str, Any]) -> str:
         "name": user["name"],
         "email": user["email"],
         "specialty": user.get("specialty", ""),
+        "auth_provider": user.get("auth_provider", "prototype"),
+        "email_verified": bool(user.get("email_verified", True)),
+        "portal_access_status": user.get("portal_access_status", "approved"),
         "exp": int(time.time()) + int(settings.auth_token_ttl_seconds),
     }
     encoded_payload = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
@@ -216,11 +241,130 @@ def login(payload: LoginRequest, db: DatabaseService = Depends(get_db)):
     }
 
 
+@router.post("/cognito/signup", status_code=status.HTTP_201_CREATED)
+def cognito_signup(
+    payload: CognitoSignUpRequest,
+    db: DatabaseService = Depends(get_db),
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Register a user in AWS Cognito, trigger OTP email validation, and create a pending portal access record."""
+    normalized_email = payload.email.strip().lower()
+    result = cognito.sign_up(normalized_email, payload.password, payload.name)
+    now = utc_now_iso()
+    existing = db.get_portal_user(normalized_email)
+    user_id = (existing or {}).get("user_id") or f"cognito-{result['user_sub']}"
+    portal_status = (existing or {}).get("portal_access_status", "pending")
+    user_record = {
+        **(existing or {}),
+        "user_id": user_id,
+        "role": "student",
+        "name": payload.name.strip(),
+        "email": normalized_email,
+        "specialty": "Internship Learner",
+        "auth_provider": "cognito",
+        "email_verified": bool(result.get("user_confirmed", False)),
+        "portal_access_status": portal_status,
+        "created_at": (existing or {}).get("created_at", now),
+        "updated_at": now,
+    }
+    db.put_portal_user(user_record)
+    return {
+        "status": "verification_required",
+        "email": normalized_email,
+        "delivery": result.get("delivery", {}),
+        "message": "Verification OTP sent to your email. Verify your email, then wait for Reviewer approval.",
+    }
+
+
+@router.post("/cognito/confirm")
+def cognito_confirm_signup(
+    payload: CognitoConfirmRequest,
+    db: DatabaseService = Depends(get_db),
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Verify Cognito email OTP code; user remains pending Reviewer portal approval."""
+    normalized_email = payload.email.strip().lower()
+    cognito.confirm_sign_up(normalized_email, payload.code)
+    now = utc_now_iso()
+    existing = db.get_portal_user(normalized_email)
+    user_record = {
+        **(existing or {}),
+        "user_id": (existing or {}).get("user_id") or f"cognito-{normalized_email}",
+        "role": "student",
+        "name": (existing or {}).get("name") or normalized_email.split("@")[0],
+        "email": normalized_email,
+        "specialty": "Internship Learner",
+        "auth_provider": "cognito",
+        "email_verified": True,
+        "portal_access_status": (existing or {}).get("portal_access_status", "pending"),
+        "created_at": (existing or {}).get("created_at", now),
+        "updated_at": now,
+    }
+    db.put_portal_user(user_record)
+    return {
+        "confirmed": True,
+        "email": normalized_email,
+        "portal_access_status": user_record["portal_access_status"],
+        "message": "Email verified! Your portal access is awaiting Approval Reviewer sign-off.",
+    }
+
+
+@router.post("/cognito/resend-code")
+def cognito_resend_code(
+    payload: CognitoResendRequest,
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Resend email OTP confirmation code via AWS Cognito."""
+    return cognito.resend_confirmation_code(payload.email)
+
+
+@router.post("/cognito/login")
+def cognito_login(
+    payload: LoginRequest,
+    db: DatabaseService = Depends(get_db),
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Authenticate an email-verified AWS Cognito user and check Reviewer portal approval status."""
+    cognito_user = cognito.sign_in(payload.email, payload.password)
+    normalized_email = cognito_user["email"]
+    now = utc_now_iso()
+    existing = db.get_portal_user(normalized_email)
+    user_id = (existing or {}).get("user_id") or f"cognito-{cognito_user['sub']}"
+    portal_status = (existing or {}).get("portal_access_status", "pending")
+    user_record = {
+        **(existing or {}),
+        "user_id": user_id,
+        "role": "student",
+        "name": (existing or {}).get("name") or cognito_user["name"],
+        "email": normalized_email,
+        "specialty": "Internship Learner",
+        "auth_provider": "cognito",
+        "email_verified": True,
+        "portal_access_status": portal_status,
+        "created_at": (existing or {}).get("created_at", now),
+        "updated_at": now,
+    }
+    db.put_portal_user(user_record)
+    session_user = {
+        "user_id": user_record["user_id"],
+        "role": "student",
+        "name": user_record["name"],
+        "email": user_record["email"],
+        "specialty": user_record["specialty"],
+        "auth_provider": "cognito",
+        "email_verified": True,
+        "portal_access_status": user_record["portal_access_status"],
+    }
+    token = create_access_token(session_user)
+    return {"token": token, "user": session_user}
+
+
 @router.get("/me")
 def get_authenticated_user(
     authorization: str | None = Header(default=None, alias="Authorization"),
+    db: DatabaseService = Depends(get_db),
 ):
-    """Return the authenticated user represented by the bearer token."""
+    """Return the authenticated user represented by the bearer token, refreshing Cognito approval status."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -228,6 +372,18 @@ def get_authenticated_user(
         )
     token = authorization.split(" ", 1)[1].strip()
     claims = decode_access_token(token)
+    auth_provider = claims.get("auth_provider", "prototype")
+    portal_status = claims.get("portal_access_status", "approved")
+    email_verified = bool(claims.get("email_verified", True))
+
+    if auth_provider == "cognito":
+        live_user = db.get_portal_user_by_id(claims["user_id"])
+        if live_user:
+            portal_status = live_user.get("portal_access_status", "pending")
+            email_verified = bool(live_user.get("email_verified", True))
+        else:
+            portal_status = "pending"
+
     return {
         "user": {
             "user_id": claims["user_id"],
@@ -235,5 +391,8 @@ def get_authenticated_user(
             "name": claims["name"],
             "email": claims["email"],
             "specialty": claims.get("specialty", ""),
+            "auth_provider": auth_provider,
+            "email_verified": email_verified,
+            "portal_access_status": portal_status,
         }
     }

@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     cloudfront_private_key_path: str = ""
     cloudfront_private_key_pem: str = ""
 
+    cognito_region: str = ""
+    cognito_user_pool_id: str = ""
+    cognito_client_id: str = ""
+    cognito_client_secret: str = ""
+
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     auth_secret_key: str = "synergies-portal-dev-signing-key-change-in-prod"

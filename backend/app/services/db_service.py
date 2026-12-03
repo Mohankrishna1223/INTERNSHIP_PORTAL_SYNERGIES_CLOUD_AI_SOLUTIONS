@@ -363,10 +363,62 @@ class DatabaseService:
             IndexName="student-index",
             KeyConditionExpression=Key("student_id").eq(student_id),
         )
-        items = [_from_dynamo(item) for item in resp.get("Items", [])]
+        items = [
+            _from_dynamo(item)
+            for item in resp.get("Items", [])
+            if item.get("record_type") != "portal_user"
+        ]
         return sorted(items, key=lambda a: a.get("created_at", ""), reverse=True)
 
     def list_all_applications(self) -> List[Dict[str, Any]]:
         resp = self._table("internship_applications").scan()
-        items = [_from_dynamo(item) for item in resp.get("Items", [])]
+        items = [
+            _from_dynamo(item)
+            for item in resp.get("Items", [])
+            if item.get("record_type") != "portal_user"
+        ]
         return sorted(items, key=lambda a: a.get("created_at", ""), reverse=True)
+
+    # ------------------------------------------------------------------
+    # Cognito Portal User Registration & Access Approval
+    # ------------------------------------------------------------------
+    def get_portal_user(self, email: str) -> Optional[Dict[str, Any]]:
+        key = f"portal-user::{email.strip().lower()}"
+        resp = self._table("internship_applications").get_item(Key={"application_id": key})
+        item = resp.get("Item")
+        if not item or item.get("record_type") != "portal_user":
+            return None
+        return _from_dynamo(item)
+
+    def get_portal_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        resp = self._table("internship_applications").query(
+            IndexName="student-index",
+            KeyConditionExpression=Key("student_id").eq(user_id),
+        )
+        for raw in resp.get("Items", []):
+            if raw.get("record_type") == "portal_user":
+                return _from_dynamo(raw)
+        return None
+
+    def put_portal_user(self, user_item: Dict[str, Any]) -> Dict[str, Any]:
+        email = (user_item.get("email") or "").strip().lower()
+        user_id = user_item.get("user_id") or email
+        record = {
+            **user_item,
+            "application_id": f"portal-user::{email}",
+            "student_id": user_id,
+            "email": email,
+            "user_id": user_id,
+            "record_type": "portal_user",
+        }
+        self._table("internship_applications").put_item(Item=_to_dynamo(record))
+        return record
+
+    def list_portal_users(self) -> List[Dict[str, Any]]:
+        resp = self._table("internship_applications").scan()
+        items = [
+            _from_dynamo(item)
+            for item in resp.get("Items", [])
+            if item.get("record_type") == "portal_user"
+        ]
+        return sorted(items, key=lambda u: u.get("created_at", ""), reverse=True)

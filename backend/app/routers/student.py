@@ -66,6 +66,21 @@ def submit_internship_application(
     db: DatabaseService = Depends(get_db),
 ):
     """Submit a student internship application (starts as pending approval)."""
+    portal_user = (
+        db.get_portal_user_by_id(student["student_id"])
+        if hasattr(db, "get_portal_user_by_id")
+        else None
+    )
+    if student["student_id"].startswith("cognito-") or portal_user is not None:
+        if not portal_user or portal_user.get("portal_access_status") != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Portal access locked: an Approval Reviewer must approve your account on the "
+                    "Approvals page before you can enroll in internships."
+                ),
+            )
+
     course = db.get_course(payload.course_id)
     if not course:
         raise HTTPException(status_code=404, detail="Course not found.")
