@@ -452,8 +452,11 @@ def reject_student_application(
 # ----------------------------------------------------------------------
 @router.get("/api/reviewer/users")
 def list_portal_users_for_approval(db: DatabaseService = Depends(get_db)):
-    """List Cognito-registered portal users awaiting Reviewer portal access approval."""
-    users = db.list_portal_users()
+    """List verified-signup portal users awaiting Reviewer portal access approval."""
+    users = [
+        u for u in db.list_portal_users()
+        if u.get("auth_provider", "cognito") == "cognito"
+    ]
     order_rank = {"pending": 0, "rejected": 1, "approved": 2}
     users.sort(key=lambda u: order_rank.get(u.get("portal_access_status", "pending"), 9))
     pending_count = sum(1 for u in users if u.get("portal_access_status") == "pending")

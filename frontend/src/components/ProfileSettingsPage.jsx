@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowCounterClockwise,
   ArrowLeft,
   Bell,
+  Camera,
   CheckCircle,
   Eye,
   EyeSlash,
@@ -14,6 +15,7 @@ import {
   SlidersHorizontal,
   Sparkle,
   Sun,
+  Trash,
   User,
 } from "@phosphor-icons/react";
 import { portalApi } from "../api";
@@ -95,6 +97,10 @@ export default function ProfileSettingsPage({
   const [form, setForm] = useState(() => loadUserProfileState(userId, role, baseProfile));
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
+  const [avatarUrl, setAvatarUrl] = useState(authUser?.avatar_url || baseProfile?.avatar_url || "");
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarBroken, setAvatarBroken] = useState(false);
+  const avatarInputRef = useRef(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -106,6 +112,8 @@ export default function ProfileSettingsPage({
 
   useEffect(() => {
     setForm(loadUserProfileState(userId, role, baseProfile));
+    setAvatarUrl(authUser?.avatar_url || baseProfile?.avatar_url || "");
+    setAvatarBroken(false);
     setBanner(null);
   }, [
     userId,
@@ -117,6 +125,7 @@ export default function ProfileSettingsPage({
     baseProfile.portfolio_url,
     baseProfile.resume_drive_url,
     baseProfile.bio,
+    authUser?.avatar_url,
   ]);
 
   const initials = (form.name || userId || "U")
@@ -237,12 +246,73 @@ export default function ProfileSettingsPage({
     }
   }
 
+  async function handleAvatarSelected(e) {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = "";
+    if (!file) return;
+    if (!token) {
+      setBanner({ type: "error", text: "Please sign in again before uploading a photo." });
+      return;
+    }
+    const allowed = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"];
+    if (!allowed.includes((file.type || "").toLowerCase())) {
+      setBanner({ type: "error", text: "Please choose a PNG, JPG, WEBP, or GIF image." });
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setBanner({ type: "error", text: "Profile photo must be 4 MB or smaller." });
+      return;
+    }
+
+    setAvatarBusy(true);
+    setBanner(null);
+    try {
+      const res = await portalApi.uploadMyAvatar(token, file);
+      setAvatarUrl(res.avatar_url || res.user?.avatar_url || "");
+      setAvatarBroken(false);
+      onProfileSaved?.(form, res);
+      setBanner({ type: "success", text: "Profile photo uploaded and saved." });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message || "Failed to upload profile photo." });
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    if (!token || avatarBusy) return;
+    setAvatarBusy(true);
+    setBanner(null);
+    try {
+      const res = await portalApi.removeMyAvatar(token);
+      setAvatarUrl("");
+      setAvatarBroken(false);
+      onProfileSaved?.(form, res);
+      setBanner({ type: "success", text: "Profile photo removed." });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message || "Failed to remove profile photo." });
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
   return (
     <div className="student-shell reveal-up">
       <div className="card">
-        <div className="row-between">
-          <div className="row-gap" style={{ gap: 16 }}>
-            <div className="profile-avatar-lg">{initials || "SC"}</div>
+        <div className="row-between" style={{ gap: 16, flexWrap: "wrap" }}>
+          <div className="row-gap" style={{ gap: 16, flexWrap: "wrap" }}>
+            <div className="profile-avatar-lg">
+              {avatarUrl && !avatarBroken ? (
+                <img
+                  src={avatarUrl}
+                  alt={form.name || "Profile photo"}
+                  className="profile-avatar-img"
+                  onError={() => setAvatarBroken(true)}
+                />
+              ) : (
+                initials || "SC"
+              )}
+            </div>
             <div>
               <div className="row-gap">
                 <span className="badge badge-info">
@@ -259,10 +329,38 @@ export default function ProfileSettingsPage({
                 )}
               </div>
               <h1 className="heading-5" style={{ marginTop: 8, marginBottom: 4 }}>{form.name || userId}</h1>
-              <p className="muted" style={{ margin: 0 }}>
+              <p className="muted" style={{ margin: "0 0 8px" }}>
                 {form.email || "No email set"}
-                {form.mobileNumber ? ` · ${form.mobileNumber}` : ""} · Manage your name, account security, and preferences.
+                {form.mobileNumber ? ` · ${form.mobileNumber}` : ""} · Manage your photo, name, and preferences.
               </p>
+              <div className="row-gap" style={{ flexWrap: "wrap" }}>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  style={{ display: "none" }}
+                  onChange={handleAvatarSelected}
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={avatarBusy || !token}
+                >
+                  <Camera size={16} />{" "}
+                  {avatarBusy ? "Uploading Photo..." : avatarUrl ? "Change Photo" : "Upload Photo"}
+                </button>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={handleRemoveAvatar}
+                    disabled={avatarBusy}
+                  >
+                    <Trash size={16} /> Remove
+                  </button>
+                )}
+              </div>
             </div>
           </div>
           <button type="button" className="btn btn-outline" onClick={onBack}>

@@ -382,7 +382,14 @@ export default function App() {
                     onClick={() => setShowProfilePage((prev) => !prev)}
                     title="View Profile & Settings"
                   >
-                    <UserCircle size={16} /> Profile & Settings
+                    {authUser?.avatar_url ? (
+                      <span className="profile-avatar-sm">
+                        <img src={authUser.avatar_url} alt={authUser.name} className="profile-avatar-img" />
+                      </span>
+                    ) : (
+                      <UserCircle size={16} />
+                    )}{" "}
+                    Profile & Settings
                   </button>
                 )}
 
@@ -472,7 +479,14 @@ export default function App() {
                 <div className="caption-3" style={{ color: "var(--muted)", marginBottom: 4 }}>
                   Signed In Account
                 </div>
-                <div className="body-4">{activeUserState.name || authUser.name}</div>
+                <div className="row-gap">
+                  {authUser?.avatar_url && (
+                    <span className="profile-avatar-sm">
+                      <img src={authUser.avatar_url} alt={authUser.name} className="profile-avatar-img" />
+                    </span>
+                  )}
+                  <div className="body-4">{activeUserState.name || authUser.name}</div>
+                </div>
                 <div className="caption-2 muted">{authUser.email}</div>
               </div>
 

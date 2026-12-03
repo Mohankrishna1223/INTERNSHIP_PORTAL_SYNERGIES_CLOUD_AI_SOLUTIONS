@@ -1264,3 +1264,34 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     assert relogin_res.status_code == 200
     assert relogin_res.json()["user"]["name"] == "Neha Sharma Updated"
 
+    # 8. Upload, verify, and remove profile photo
+    bad_avatar = await http.post(
+        "/api/auth/me/avatar",
+        headers={"Authorization": f"Bearer {updated_token}"},
+        files={"file": ("notes.txt", b"not-an-image", "text/plain")},
+    )
+    assert bad_avatar.status_code == 400
+
+    avatar_res = await http.post(
+        "/api/auth/me/avatar",
+        headers={"Authorization": f"Bearer {updated_token}"},
+        files={"file": ("neha.png", b"\x89PNG\r\n\x1a\nfakeimg", "image/png")},
+    )
+    assert avatar_res.status_code == 200
+    assert avatar_res.json()["avatar_url"].startswith("https://cdn.example/courses/profiles/avatars/")
+    avatar_token = avatar_res.json()["token"]
+
+    me_with_avatar = await http.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {avatar_token}"},
+    )
+    assert me_with_avatar.status_code == 200
+    assert me_with_avatar.json()["user"]["avatar_url"] == avatar_res.json()["avatar_url"]
+
+    del_avatar = await http.delete(
+        "/api/auth/me/avatar",
+        headers={"Authorization": f"Bearer {avatar_token}"},
+    )
+    assert del_avatar.status_code == 200
+    assert del_avatar.json()["avatar_url"] == ""
+

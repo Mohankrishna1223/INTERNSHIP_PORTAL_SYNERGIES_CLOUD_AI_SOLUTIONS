@@ -136,6 +136,26 @@ export const portalApi = {
       body: JSON.stringify(payload),
     }),
 
+  uploadMyAvatar: (token, file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request("/api/auth/me/avatar", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: form,
+    });
+  },
+
+  removeMyAvatar: (token) =>
+    request("/api/auth/me/avatar", {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }),
+
   changeMyPassword: (token, currentPassword, newPassword) =>
     request("/api/auth/me/change-password", {
       method: "POST",
