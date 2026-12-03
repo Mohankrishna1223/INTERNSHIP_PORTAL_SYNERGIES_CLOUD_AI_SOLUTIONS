@@ -341,8 +341,17 @@ class FakeCognito:
             "sub": user["sub"],
             "email": norm,
             "name": user["name"],
+            "mobile_number": user.get("mobile_number", ""),
             "email_verified": True,
         }
+
+    def change_password(self, email: str, current_password: str, new_password: str):
+        norm = email.strip().lower()
+        user = self.users.get(norm)
+        if not user or user["password"] != current_password:
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        user["password"] = new_password
+        return {"changed": True}
 
 
 @pytest_asyncio.fixture()
@@ -1204,4 +1213,54 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     )
     assert allowed_enroll.status_code == 201
     assert allowed_enroll.json()["application"]["status"] == "pending"
+
+    # 7. User updates display name, mobile, resume link, and settings, plus password
+    prof_res = await http.put(
+        "/api/auth/me/profile",
+        headers={"Authorization": f"Bearer {login_body['token']}"},
+        json={
+            "name": "Neha Sharma Updated",
+            "mobile_number": "+919876543211",
+            "specialty": "Applied GenAI",
+            "portfolio_url": "https://github.com/neha-sharma",
+            "resume_drive_url": "https://drive.google.com/file/d/neha-updated/view",
+            "bio": "Building LLM agents",
+            "settings": {
+                "deadlineReminders": False,
+                "weeklyProgressDigest": True,
+                "defaultPlaybackRate": "1.25",
+            },
+        },
+    )
+    assert prof_res.status_code == 200
+    assert prof_res.json()["user"]["name"] == "Neha Sharma Updated"
+    assert prof_res.json()["user"]["mobile_number"] == "+919876543211"
+    updated_token = prof_res.json()["token"]
+
+    me_updated = await http.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {updated_token}"},
+    )
+    assert me_updated.status_code == 200
+    assert me_updated.json()["user"]["name"] == "Neha Sharma Updated"
+    assert me_updated.json()["user"]["resume_drive_url"] == "https://drive.google.com/file/d/neha-updated/view"
+    assert me_updated.json()["user"]["settings"]["defaultPlaybackRate"] == "1.25"
+
+    pwd_res = await http.post(
+        "/api/auth/me/change-password",
+        headers={"Authorization": f"Bearer {updated_token}"},
+        json={
+            "current_password": "Password@123",
+            "new_password": "Password@456",
+        },
+    )
+    assert pwd_res.status_code == 200
+    assert pwd_res.json()["changed"] is True
+
+    relogin_res = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "neha.patel@synergiescloud.ai", "password": "Password@456"},
+    )
+    assert relogin_res.status_code == 200
+    assert relogin_res.json()["user"]["name"] == "Neha Sharma Updated"
 

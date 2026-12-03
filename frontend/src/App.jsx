@@ -254,15 +254,27 @@ export default function App() {
     setTheme((prev) => (prev === "light" ? "dark" : "light"));
   }
 
-  function handleProfileSaved(savedForm) {
-    if (authSession?.user) {
+  function handleProfileSaved(savedForm, serverResponse) {
+    if (serverResponse?.token && serverResponse?.user) {
+      const updatedSession = {
+        token: serverResponse.token,
+        user: serverResponse.user,
+      };
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedSession));
+      setAuthSession(updatedSession);
+    } else if (authSession?.user) {
       const updatedSession = {
         ...authSession,
         user: {
           ...authSession.user,
           name: savedForm.name || authSession.user.name,
           email: savedForm.email || authSession.user.email,
+          mobile_number: savedForm.mobileNumber ?? authSession.user.mobile_number,
           specialty: savedForm.specialty ?? authSession.user.specialty,
+          portfolio_url: savedForm.portfolioUrl ?? authSession.user.portfolio_url,
+          resume_drive_url: savedForm.resumeDriveUrl ?? authSession.user.resume_drive_url,
+          bio: savedForm.bio ?? authSession.user.bio,
+          settings: savedForm.settings ?? authSession.user.settings,
         },
       };
       localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedSession));
@@ -276,9 +288,14 @@ export default function App() {
     ? {
         name: authUser.name || activeUserId,
         email: authUser.email || "",
+        mobile_number: authUser.mobile_number || "",
         specialty: authUser.specialty || "",
+        portfolio_url: authUser.portfolio_url || "",
+        resume_drive_url: authUser.resume_drive_url || "",
+        bio: authUser.bio || "",
+        settings: authUser.settings || {},
       }
-    : { name: "", email: "", specialty: "" };
+    : { name: "", email: "", mobile_number: "", specialty: "", portfolio_url: "", resume_drive_url: "", bio: "", settings: {} };
 
   const activeUserState =
     authUser && (activeRole === "student" || activeRole === "tutor")
@@ -291,6 +308,8 @@ export default function App() {
           student_id: activeUserId,
           student_name: activeUserState.name || authUser.name || "Intern",
           email: activeUserState.email || authUser.email || "",
+          portfolio_url: activeUserState.portfolioUrl || authUser.portfolio_url || "",
+          resume_drive_url: activeUserState.resumeDriveUrl || authUser.resume_drive_url || "",
         }
       : null;
 
@@ -485,7 +504,7 @@ export default function App() {
               <div className="row-between" style={{ marginBottom: 16, gap: 12, flexWrap: "wrap" }}>
                 <div className="row-gap">
                   <span className="badge badge-published">
-                    <CheckCircle size={12} /> Email Verified (AWS Cognito)
+                    <CheckCircle size={12} /> Email Verified
                   </span>
                   <span
                     className={`badge ${
@@ -579,6 +598,8 @@ export default function App() {
             key={`${activeRole}-${activeUserId}-${settingsVersion}`}
             role={activeRole}
             userId={activeUserId}
+            token={authSession?.token || ""}
+            authUser={authUser}
             baseProfile={activeBaseProfile}
             theme={theme}
             onToggleTheme={handleToggleTheme}

@@ -126,6 +126,29 @@ export const portalApi = {
       headers: { Authorization: `Bearer ${token}` },
     }),
 
+  updateMyProfile: (token, payload) =>
+    request("/api/auth/me/profile", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    }),
+
+  changeMyPassword: (token, currentPassword, newPassword) =>
+    request("/api/auth/me/change-password", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    }),
+
   cognitoSignup: (payload) =>
     request("/api/auth/cognito/signup", {
       method: "POST",

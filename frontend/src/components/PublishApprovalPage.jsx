@@ -178,7 +178,7 @@ export default function PublishApprovalPage({
     setBanner(null);
     setActionProgress({
       title: "Granting Portal Access...",
-      subtitle: `Approving Cognito learner ${userItem.name}...`,
+      subtitle: `Approving learner ${userItem.name}...`,
       percent: 45,
     });
     try {
@@ -253,7 +253,7 @@ export default function PublishApprovalPage({
               Approvals Queue
             </h1>
             <p className="muted" style={{ margin: 0 }}>
-              Approve verified Cognito user registrations, student course enrollments, and Ready to Publish lessons.
+              Approve verified learner registrations, student course enrollments, and Ready to Publish lessons.
             </p>
           </div>
           <div className="row-gap" style={{ flexWrap: "wrap" }}>
@@ -327,8 +327,8 @@ export default function PublishApprovalPage({
           <div className="card">
             <p className="muted" style={{ margin: 0 }}>
               {filterMode === "pending"
-                ? "No pending Cognito user portal access requests right now."
-                : "No Cognito users have registered yet."}
+                ? "No pending learner portal access requests right now."
+                : "No learners have registered yet."}
             </p>
           </div>
         ) : (
@@ -344,7 +344,7 @@ export default function PublishApprovalPage({
                       <div className="row-gap" style={{ marginBottom: 8 }}>
                         <span className="badge badge-info">
                           <ShieldCheck size={12} />{" "}
-                          {userItem.email_verified ? "Email Verified (Cognito)" : "OTP Pending"}
+                          {userItem.email_verified ? "Email Verified" : "OTP Pending"}
                         </span>
                         <span className={`badge ${badgeCfg.className}`}>{badgeCfg.label}</span>
                         {accessStatus !== "approved" && (

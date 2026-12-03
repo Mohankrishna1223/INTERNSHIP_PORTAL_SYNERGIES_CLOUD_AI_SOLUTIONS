@@ -101,7 +101,7 @@ class CognitoService:
             elif code == "UsernameExistsException":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="An account with this email already exists in Cognito. Sign in or confirm your OTP code.",
+                    detail="An account with this email already exists. Sign in or confirm your OTP code.",
                 ) from exc
             elif code in ("InvalidPasswordException", "InvalidParameterException"):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
@@ -192,14 +192,14 @@ class CognitoService:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail={
-                        "message": "Email not verified yet. Enter the verification code sent by AWS Cognito.",
+                        "message": "Email not verified yet. Enter the verification code sent to your inbox.",
                         "code": "USER_NOT_CONFIRMED",
                     },
                 ) from exc
             if code in ("NotAuthorizedException", "UserNotFoundException"):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid Cognito email or password.",
+                    detail="Invalid email or password.",
                 ) from exc
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
         except BotoCoreError as exc:
@@ -208,14 +208,14 @@ class CognitoService:
         if auth_resp.get("ChallengeName"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Cognito authentication challenge required: {auth_resp['ChallengeName']}",
+                detail=f"Additional authentication challenge required: {auth_resp['ChallengeName']}",
             )
 
         access_token = auth_resp.get("AuthenticationResult", {}).get("AccessToken")
         if not access_token:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Cognito did not return an AccessToken.",
+                detail="Authentication service did not return an access token.",
             )
 
         try:
@@ -230,7 +230,7 @@ class CognitoService:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={
-                    "message": "Email verification is required in AWS Cognito before portal sign-in.",
+                    "message": "Email verification is required before portal sign-in.",
                     "code": "EMAIL_NOT_VERIFIED",
                 },
             )
@@ -242,3 +242,54 @@ class CognitoService:
             "mobile_number": attrs.get("phone_number", ""),
             "email_verified": True,
         }
+
+    def change_password(self, email: str, current_password: str, new_password: str) -> Dict[str, Any]:
+        """Verify current password via USER_PASSWORD_AUTH and update the user's password."""
+        _, client_id = self._require_configured()
+        normalized_email = email.strip().lower()
+        auth_params: Dict[str, str] = {
+            "USERNAME": normalized_email,
+            "PASSWORD": current_password,
+        }
+        secret_hash = self._secret_hash(normalized_email)
+        if secret_hash:
+            auth_params["SECRET_HASH"] = secret_hash
+
+        client = self._get_client()
+        try:
+            auth_resp = client.initiate_auth(
+                ClientId=client_id,
+                AuthFlow="USER_PASSWORD_AUTH",
+                AuthParameters=auth_params,
+            )
+            access_token = auth_resp.get("AuthenticationResult", {}).get("AccessToken")
+            if not access_token:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Unable to verify your current password.",
+                )
+            client.change_password(
+                PreviousPassword=current_password,
+                ProposedPassword=new_password,
+                AccessToken=access_token,
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "CognitoError")
+            msg = exc.response.get("Error", {}).get("Message", str(exc))
+            if code in ("NotAuthorizedException", "UserNotFoundException"):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Current password is incorrect.",
+                ) from exc
+            if code in ("InvalidPasswordException", "InvalidParameterException"):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
+            if code == "LimitExceededException":
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many password attempts. Please try again later.",
+                ) from exc
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
+        except BotoCoreError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        return {"changed": True}

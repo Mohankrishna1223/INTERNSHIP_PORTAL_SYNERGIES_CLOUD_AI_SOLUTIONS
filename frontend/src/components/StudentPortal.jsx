@@ -43,10 +43,10 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
   // Internship application modal state
   const [applyModalCourse, setApplyModalCourse] = useState(null);
   const [appForm, setAppForm] = useState({
-    student_email: "arjun.intern@synergiescloud.ai",
+    student_email: student.email || "",
     motivation: "",
-    portfolio_url: "",
-    resume_drive_url: "",
+    portfolio_url: userSettings.autoFillApplication !== false ? student.portfolio_url || "" : "",
+    resume_drive_url: userSettings.autoFillApplication !== false ? student.resume_drive_url || "" : "",
   });
 
   // Assignment submission form
@@ -168,6 +168,17 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
     } else {
       setQuizAnswers({});
     }
+  }
+
+  function openApplyModal(course) {
+    const autoFill = userSettings.autoFillApplication !== false;
+    setAppForm({
+      student_email: student.email || "",
+      motivation: "",
+      portfolio_url: autoFill ? student.portfolio_url || "" : "",
+      resume_drive_url: autoFill ? student.resume_drive_url || "" : "",
+    });
+    setApplyModalCourse(course);
   }
 
   function handleOpenCourse(courseId) {
@@ -600,7 +611,7 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                           ) : (
                             <button
                               className="btn btn-outline"
-                              onClick={() => setApplyModalCourse(c)}
+                              onClick={() => openApplyModal(c)}
                             >
                               {isRejected ? "Apply again" : "Apply"}
                             </button>
@@ -1001,6 +1012,10 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                               key={selectedDay.lesson.video.playback_url}
                               controls
                               preload={userSettings.videoPreload || "metadata"}
+                              onLoadedMetadata={(e) => {
+                                const rate = Number(userSettings.defaultPlaybackRate || 1);
+                                if (rate > 0) e.currentTarget.playbackRate = rate;
+                              }}
                               style={{ width: "100%", borderRadius: 12, maxHeight: 420, background: "#000" }}
                               src={selectedDay.lesson.video.playback_url}
                             />

@@ -4,7 +4,11 @@ import {
   ArrowLeft,
   Bell,
   CheckCircle,
+  Eye,
+  EyeSlash,
   FloppyDisk,
+  Key,
+  Lock,
   Moon,
   ShieldCheck,
   SlidersHorizontal,
@@ -30,8 +34,11 @@ export function getDefaultUserSettings(role) {
   return {
     reducedMotion: false,
     deadlineReminders: true,
+    weeklyProgressDigest: true,
+    autoFillApplication: true,
     defaultSubmissionFormat: "GitHub URL",
     videoPreload: "metadata",
+    defaultPlaybackRate: "1",
   };
 }
 
@@ -39,10 +46,15 @@ export function loadUserProfileState(userId, role, baseProfile) {
   const defaults = {
     name: baseProfile.name || "",
     email: baseProfile.email || "",
+    mobileNumber: baseProfile.mobile_number || "",
     specialty: baseProfile.specialty || "",
-    portfolioUrl: baseProfile.portfolioUrl || "",
+    portfolioUrl: baseProfile.portfolio_url || "",
+    resumeDriveUrl: baseProfile.resume_drive_url || "",
     bio: baseProfile.bio || "",
-    settings: getDefaultUserSettings(role),
+    settings: {
+      ...getDefaultUserSettings(role),
+      ...(baseProfile.settings || {}),
+    },
   };
   try {
     const raw = localStorage.getItem(`synergy_profile_${role}_${userId}`);
@@ -51,9 +63,17 @@ export function loadUserProfileState(userId, role, baseProfile) {
     return {
       ...defaults,
       ...parsed,
+      name: baseProfile.name || parsed.name || "",
+      email: baseProfile.email || parsed.email || "",
+      mobileNumber: baseProfile.mobile_number ?? parsed.mobileNumber ?? "",
+      specialty: baseProfile.specialty || parsed.specialty || "",
+      portfolioUrl: baseProfile.portfolio_url ?? parsed.portfolioUrl ?? "",
+      resumeDriveUrl: baseProfile.resume_drive_url ?? parsed.resumeDriveUrl ?? "",
+      bio: baseProfile.bio ?? parsed.bio ?? "",
       settings: {
         ...defaults.settings,
         ...(parsed.settings || {}),
+        ...(baseProfile.settings || {}),
       },
     };
   } catch {
@@ -64,6 +84,8 @@ export function loadUserProfileState(userId, role, baseProfile) {
 export default function ProfileSettingsPage({
   role, // "student" | "tutor"
   userId,
+  token = "",
+  authUser = null,
   baseProfile,
   theme,
   onToggleTheme,
@@ -73,11 +95,29 @@ export default function ProfileSettingsPage({
   const [form, setForm] = useState(() => loadUserProfileState(userId, role, baseProfile));
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdBanner, setPwdBanner] = useState(null);
+
+  const isVerifiedAccount = authUser?.auth_provider === "cognito";
 
   useEffect(() => {
     setForm(loadUserProfileState(userId, role, baseProfile));
     setBanner(null);
-  }, [userId, role, baseProfile.name, baseProfile.email, baseProfile.specialty]);
+  }, [
+    userId,
+    role,
+    baseProfile.name,
+    baseProfile.email,
+    baseProfile.mobile_number,
+    baseProfile.specialty,
+    baseProfile.portfolio_url,
+    baseProfile.resume_drive_url,
+    baseProfile.bio,
+  ]);
 
   const initials = (form.name || userId || "U")
     .split(" ")
@@ -102,7 +142,19 @@ export default function ProfileSettingsPage({
     setBanner(null);
     try {
       localStorage.setItem(`synergy_profile_${role}_${userId}`, JSON.stringify(form));
-      if (role === "tutor") {
+      let serverResponse = null;
+      if (token) {
+        serverResponse = await portalApi.updateMyProfile(token, {
+          name: form.name,
+          email: form.email,
+          mobile_number: form.mobileNumber || "",
+          specialty: form.specialty || "",
+          portfolio_url: form.portfolioUrl || "",
+          resume_drive_url: form.resumeDriveUrl || "",
+          bio: form.bio || "",
+          settings: form.settings || {},
+        });
+      } else if (role === "tutor") {
         await portalApi.updateTutorProfile(userId, {
           name: form.name,
           email: form.email,
@@ -110,13 +162,10 @@ export default function ProfileSettingsPage({
           settings: form.settings,
         });
       }
-      onProfileSaved?.(form);
+      onProfileSaved?.(form, serverResponse);
       setBanner({
         type: "success",
-        text:
-          role === "tutor"
-            ? "Profile and workspace settings saved to DynamoDB and browser preferences."
-            : "Student profile and learning preferences saved.",
+        text: "Profile details and account preferences saved.",
       });
     } catch (err) {
       setBanner({ type: "error", text: err.message });
@@ -125,19 +174,67 @@ export default function ProfileSettingsPage({
     }
   }
 
-  function handleReset() {
+  async function handleReset() {
     const reset = {
       name: baseProfile.name || "",
       email: baseProfile.email || "",
+      mobileNumber: baseProfile.mobile_number || "",
       specialty: baseProfile.specialty || "",
-      portfolioUrl: "",
-      bio: "",
+      portfolioUrl: baseProfile.portfolio_url || "",
+      resumeDriveUrl: baseProfile.resume_drive_url || "",
+      bio: baseProfile.bio || "",
       settings: getDefaultUserSettings(role),
     };
     setForm(reset);
     localStorage.setItem(`synergy_profile_${role}_${userId}`, JSON.stringify(reset));
-    onProfileSaved?.(reset);
-    setBanner({ type: "success", text: "Settings reset to defaults." });
+    if (token) {
+      try {
+        const res = await portalApi.updateMyProfile(token, {
+          name: reset.name,
+          email: reset.email,
+          mobile_number: reset.mobileNumber,
+          specialty: reset.specialty,
+          portfolio_url: reset.portfolioUrl,
+          resume_drive_url: reset.resumeDriveUrl,
+          bio: reset.bio,
+          settings: reset.settings,
+        });
+        onProfileSaved?.(reset, res);
+      } catch {
+        onProfileSaved?.(reset);
+      }
+    } else {
+      onProfileSaved?.(reset);
+    }
+    setBanner({ type: "success", text: "Preferences reset to defaults." });
+  }
+
+  async function handlePasswordUpdate(e) {
+    e.preventDefault();
+    setPwdBanner(null);
+    if (newPassword !== confirmPassword) {
+      setPwdBanner({ type: "error", text: "New password and confirmation do not match." });
+      return;
+    }
+    if (!token) {
+      setPwdBanner({ type: "error", text: "Please sign in again to update your password." });
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      const res = await portalApi.changeMyPassword(token, currentPassword, newPassword);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPwdBanner({
+        type: "success",
+        text: res.message || "Password updated successfully.",
+      });
+    } catch (err) {
+      setPwdBanner({ type: "error", text: err.message || "Unable to update password." });
+    } finally {
+      setPwdBusy(false);
+    }
   }
 
   return (
@@ -149,13 +246,22 @@ export default function ProfileSettingsPage({
             <div>
               <div className="row-gap">
                 <span className="badge badge-info">
-                  {role === "tutor" ? "Instructor Account" : "Student Account"}
+                  {role === "tutor"
+                    ? "Instructor Account"
+                    : isVerifiedAccount
+                    ? "Verified Learner"
+                    : "Student Account"}
                 </span>
-                <span className="badge badge-published">ID: {userId}</span>
+                {isVerifiedAccount && (
+                  <span className="badge badge-published">
+                    <ShieldCheck size={12} /> Email Verified
+                  </span>
+                )}
               </div>
               <h1 className="heading-5" style={{ marginTop: 8, marginBottom: 4 }}>{form.name || userId}</h1>
               <p className="muted" style={{ margin: 0 }}>
-                {form.email || "No email set"} · Manage your personal details, appearance, and workspace preferences.
+                {form.email || "No email set"}
+                {form.mobileNumber ? ` · ${form.mobileNumber}` : ""} · Manage your name, account security, and preferences.
               </p>
             </div>
           </div>
@@ -181,9 +287,11 @@ export default function ProfileSettingsPage({
           </div>
 
           <div className="field">
-            <label>Display Name</label>
+            <label htmlFor="profile-display-name">Display Name</label>
             <input
+              id="profile-display-name"
               className="input"
+              minLength={2}
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               required
@@ -191,13 +299,32 @@ export default function ProfileSettingsPage({
           </div>
 
           <div className="field">
-            <label>Email Address</label>
+            <label htmlFor="profile-email">Email Address</label>
             <input
+              id="profile-email"
               type="email"
               className="input"
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
+              disabled={isVerifiedAccount}
               required
+            />
+            {isVerifiedAccount && (
+              <div className="caption-2 muted" style={{ marginTop: 4 }}>
+                Your verified sign-in email cannot be modified.
+              </div>
+            )}
+          </div>
+
+          <div className="field">
+            <label htmlFor="profile-mobile">Mobile Number (with country code)</label>
+            <input
+              id="profile-mobile"
+              type="tel"
+              className="input"
+              placeholder="+919876543210"
+              value={form.mobileNumber || ""}
+              onChange={(e) => setForm({ ...form, mobileNumber: e.target.value })}
             />
           </div>
 
@@ -228,8 +355,30 @@ export default function ProfileSettingsPage({
           ) : (
             <>
               <div className="field">
-                <label>Portfolio / GitHub Profile URL</label>
+                <label htmlFor="profile-track">Learning Track / Focus</label>
                 <input
+                  id="profile-track"
+                  className="input"
+                  placeholder="e.g. Generative AI & Full Stack"
+                  value={form.specialty}
+                  onChange={(e) => setForm({ ...form, specialty: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="profile-resume-url">Default Resume Drive Link</label>
+                <input
+                  id="profile-resume-url"
+                  type="url"
+                  className="input"
+                  placeholder="https://drive.google.com/file/d/.../view"
+                  value={form.resumeDriveUrl || ""}
+                  onChange={(e) => setForm({ ...form, resumeDriveUrl: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="profile-portfolio-url">Portfolio / GitHub Profile URL</label>
+                <input
+                  id="profile-portfolio-url"
                   className="input"
                   placeholder="https://github.com/username"
                   value={form.portfolioUrl}
@@ -237,8 +386,9 @@ export default function ProfileSettingsPage({
                 />
               </div>
               <div className="field">
-                <label>Learning Bio & Goals</label>
+                <label htmlFor="profile-bio">Learning Bio & Goals</label>
                 <textarea
+                  id="profile-bio"
                   rows={3}
                   className="textarea"
                   placeholder="What skills are you focusing on during this internship?"
@@ -304,6 +454,36 @@ export default function ProfileSettingsPage({
                 />
               </div>
 
+              <div className="settings-toggle-row">
+                <div>
+                  <div className="row-gap">
+                    <CheckCircle size={16} color="var(--brand)" />
+                    <strong className="body-4">Weekly Learning Progress Digest</strong>
+                  </div>
+                  <div className="muted">Receive summaries of completed days, quizzes, and pending submissions.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={form.settings.weeklyProgressDigest !== false}
+                  onChange={(e) => updateSetting("weeklyProgressDigest", e.target.checked)}
+                />
+              </div>
+
+              <div className="settings-toggle-row">
+                <div>
+                  <div className="row-gap">
+                    <ShieldCheck size={16} color="var(--brand)" />
+                    <strong className="body-4">Auto-fill Resume & Portfolio in Applications</strong>
+                  </div>
+                  <div className="muted">Pre-populate saved resume and portfolio links when applying for internships.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={form.settings.autoFillApplication !== false}
+                  onChange={(e) => updateSetting("autoFillApplication", e.target.checked)}
+                />
+              </div>
+
               <div className="form-grid" style={{ marginTop: 12 }}>
                 <div className="field">
                   <label>Default Submission Format</label>
@@ -330,6 +510,20 @@ export default function ProfileSettingsPage({
                     <option value="none">Save Bandwidth (On Click)</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="field">
+                <label>Default Video Playback Speed</label>
+                <select
+                  className="select"
+                  value={form.settings.defaultPlaybackRate || "1"}
+                  onChange={(e) => updateSetting("defaultPlaybackRate", e.target.value)}
+                >
+                  <option value="1">1x (Normal)</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2x</option>
+                </select>
               </div>
             </>
           ) : (
@@ -404,11 +598,102 @@ export default function ProfileSettingsPage({
               <ArrowCounterClockwise size={16} /> Reset Defaults
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              <FloppyDisk size={16} /> Save Profile & Settings
+              <FloppyDisk size={16} /> {busy ? "Saving..." : "Save Profile & Settings"}
             </button>
           </div>
         </div>
       </form>
+
+      {isVerifiedAccount && (
+        <div className="card" style={{ marginTop: 24 }}>
+          <div className="card-header">
+            <div className="row-gap">
+              <Lock size={18} color="var(--brand)" />
+              <h2 className="card-title">Account Security & Password</h2>
+            </div>
+            <div className="row-gap">
+              <span className="badge badge-published">
+                <CheckCircle size={12} /> Email Verified
+              </span>
+              <span className="badge badge-info">
+                Portal Access: {authUser?.portal_access_status === "approved" ? "Approved" : "Pending"}
+              </span>
+            </div>
+          </div>
+
+          {pwdBanner && (
+            <div
+              className={`alert alert-${pwdBanner.type === "error" ? "error" : "success"}`}
+              style={{ marginBottom: 16 }}
+            >
+              <strong>{pwdBanner.text}</strong>
+            </div>
+          )}
+
+          <form onSubmit={handlePasswordUpdate}>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="settings-current-password">Current Password</label>
+                <div style={{ position: "relative" }}>
+                  <input
+                    id="settings-current-password"
+                    type={showPasswords ? "text" : "password"}
+                    className="input"
+                    style={{ width: "100%", paddingRight: 40 }}
+                    placeholder="Enter current password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="btn-icon-ghost"
+                    onClick={() => setShowPasswords((prev) => !prev)}
+                    aria-label={showPasswords ? "Hide passwords" : "Show passwords"}
+                  >
+                    {showPasswords ? <EyeSlash size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="settings-new-password">New Password (min 8 chars, mixed case, number & symbol)</label>
+                <input
+                  id="settings-new-password"
+                  type={showPasswords ? "text" : "password"}
+                  className="input"
+                  placeholder="Create new password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="settings-confirm-password">Confirm New Password</label>
+              <input
+                id="settings-confirm-password"
+                type={showPasswords ? "text" : "password"}
+                className="input"
+                placeholder="Re-enter new password"
+                autoComplete="new-password"
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                required
+              />
+            </div>
+
+            <button type="submit" className="btn btn-primary" disabled={pwdBusy}>
+              <Key size={16} /> {pwdBusy ? "Updating Password..." : "Update Password"}
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

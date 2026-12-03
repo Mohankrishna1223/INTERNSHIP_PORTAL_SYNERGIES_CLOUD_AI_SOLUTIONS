@@ -35,7 +35,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
       const res = await portalApi.cognitoLogin(email.trim(), password);
       onLoginSuccess(res);
     } catch (err) {
-      setError(err.message || "Unable to sign in with AWS Cognito.");
+      setError(err.message || "Unable to sign in. Check your email and password.");
     } finally {
       setBusy(false);
     }
@@ -59,7 +59,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
       );
       setMode("confirm");
     } catch (err) {
-      setError(err.message || "Unable to register account in AWS Cognito.");
+      setError(err.message || "Unable to register your account.");
     } finally {
       setBusy(false);
     }
@@ -95,7 +95,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
     setBusy(true);
     try {
       await portalApi.cognitoResendCode(email.trim());
-      setInfoMessage(`A fresh AWS Cognito verification OTP was sent to ${email.trim()}.`);
+      setInfoMessage(`A fresh email verification OTP was sent to ${email.trim()}.`);
     } catch (err) {
       setError(err.message || "Failed to resend confirmation code.");
     } finally {
@@ -106,13 +106,13 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   return (
     <div className="login-shell">
       <div className="login-grid">
-        <section className="hero-banner login-hero" aria-label="AWS Cognito verification flow">
+        <section className="hero-banner login-hero" aria-label="Portal account verification flow">
           <div className="hero-watermark" aria-hidden="true">
             <img src="/logo.png" alt="" className="hero-watermark-img" />
           </div>
           <div className="hero-content">
             <div className="hero-eyebrow">
-              <ShieldCheck size={12} /> AWS Cognito Verified Portal
+              <ShieldCheck size={12} /> Verified Learning Portal
             </div>
             <h1 className="hero-title">
               Verify Email &
@@ -120,14 +120,14 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
               Unlock Portal Access
             </h1>
             <p className="hero-sub">
-              Every learner must create an account, validate their email via AWS Cognito OTP, and receive Reviewer approval on the Approvals portal before enrolling in internships.
+              Every learner must create an account, validate their email via OTP, and receive Reviewer approval on the Approvals portal before enrolling in internships.
             </p>
 
             <div className="login-role-list">
               <div className="login-role-card" style={{ cursor: "default" }}>
                 <div className="row-between" style={{ marginBottom: 4 }}>
                   <span className="row-gap body-4">
-                    <UserPlus size={16} /> 1. Sign Up in Cognito
+                    <UserPlus size={16} /> 1. Create Portal Account
                   </span>
                   <span className="badge badge-info">Step 1</span>
                 </div>
@@ -144,7 +144,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                   <span className="badge badge-info">Step 2</span>
                 </div>
                 <div className="caption-2 muted">
-                  Confirm the 6-digit AWS Cognito verification code sent to your inbox.
+                  Confirm the 6-digit verification code sent to your inbox.
                 </div>
               </div>
 
@@ -163,10 +163,10 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
           </div>
         </section>
 
-        <section className="card login-card" aria-label="Cognito authentication form">
+        <section className="card login-card" aria-label="Portal authentication form">
           <div style={{ marginBottom: 24 }}>
             <div className="row-between" style={{ marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
-              <span className="badge badge-info">AWS Cognito Auth</span>
+              <span className="badge badge-info">Portal Account Auth</span>
               <div className="student-tabs">
                 <button
                   type="button"
@@ -203,17 +203,17 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
 
             <h2 className="heading-5" style={{ marginBottom: 8 }}>
               {mode === "signup"
-                ? "Create your Cognito account"
+                ? "Create your portal account"
                 : mode === "confirm"
                 ? "Verify your email address"
-                : "Sign in with AWS Cognito"}
+                : "Sign in to your account"}
             </h2>
             <p className="body-6 muted" style={{ margin: 0 }}>
               {mode === "signup"
-                ? "Cognito will email a verification code to validate your email."
+                ? "We will email a verification code to validate your email."
                 : mode === "confirm"
-                ? "Enter your email and the verification OTP code sent by AWS Cognito."
-                : "Sign in with your verified Cognito email and password to check portal access or open courses."}
+                ? "Enter your email and the verification OTP code sent to your inbox."
+                : "Sign in with your verified email and password to check portal access or open courses."}
             </p>
           </div>
 
@@ -254,7 +254,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                     type={showPassword ? "text" : "password"}
                     className="input"
                     style={{ width: "100%", paddingRight: 40 }}
-                    placeholder="Enter Cognito password"
+                    placeholder="Enter your password"
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -278,7 +278,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 disabled={busy}
               >
                 <SignIn size={16} />
-                {busy ? "Signing in..." : "Sign In with Cognito"}
+                {busy ? "Signing in..." : "Sign In"}
                 {!busy && <ArrowRight size={16} />}
               </button>
             </form>
@@ -416,7 +416,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
 
           {busy && (
             <div style={{ marginTop: 12 }}>
-              <FloatingDotsLoader inline label="Communicating with AWS Cognito..." />
+              <FloatingDotsLoader inline label="Verifying your account..." />
             </div>
           )}
         </section>

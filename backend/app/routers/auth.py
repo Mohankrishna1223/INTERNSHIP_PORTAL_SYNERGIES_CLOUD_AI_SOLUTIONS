@@ -104,9 +104,29 @@ class CognitoResendRequest(BaseModel):
 
 
 class PortalAccessRequestNote(BaseModel):
-    """Optional note submitted by a Cognito user requesting Reviewer approval."""
+    """Optional note submitted by a user requesting Reviewer approval."""
 
     note: str = ""
+
+
+class UserProfileUpdate(BaseModel):
+    """Editable user profile fields and portal preferences."""
+
+    name: str = Field(min_length=2, max_length=120)
+    email: str = ""
+    mobile_number: str = ""
+    specialty: str = ""
+    portfolio_url: str = ""
+    resume_drive_url: str = ""
+    bio: str = ""
+    settings: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ChangePasswordRequest(BaseModel):
+    """Current and proposed password payload for verified accounts."""
+
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=8)
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -360,7 +380,11 @@ def cognito_login(
         "name": (existing or {}).get("name") or cognito_user["name"],
         "email": normalized_email,
         "mobile_number": (existing or {}).get("mobile_number") or cognito_user.get("mobile_number", ""),
-        "specialty": "Internship Learner",
+        "specialty": (existing or {}).get("specialty") or "Internship Learner",
+        "portfolio_url": (existing or {}).get("portfolio_url", ""),
+        "resume_drive_url": (existing or {}).get("resume_drive_url", ""),
+        "bio": (existing or {}).get("bio", ""),
+        "settings": (existing or {}).get("settings", {}),
         "auth_provider": "cognito",
         "email_verified": True,
         "portal_access_status": portal_status,
@@ -375,6 +399,10 @@ def cognito_login(
         "email": user_record["email"],
         "mobile_number": user_record.get("mobile_number", ""),
         "specialty": user_record["specialty"],
+        "portfolio_url": user_record.get("portfolio_url", ""),
+        "resume_drive_url": user_record.get("resume_drive_url", ""),
+        "bio": user_record.get("bio", ""),
+        "settings": user_record.get("settings", {}),
         "auth_provider": "cognito",
         "email_verified": True,
         "portal_access_status": user_record["portal_access_status"],
@@ -441,7 +469,7 @@ def get_authenticated_user(
     authorization: str | None = Header(default=None, alias="Authorization"),
     db: DatabaseService = Depends(get_db),
 ):
-    """Return the authenticated user represented by the bearer token, refreshing Cognito approval status."""
+    """Return the authenticated user represented by the bearer token, refreshing live profile and approval status."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -452,27 +480,184 @@ def get_authenticated_user(
     auth_provider = claims.get("auth_provider", "prototype")
     portal_status = claims.get("portal_access_status", "approved")
     email_verified = bool(claims.get("email_verified", True))
+    name = claims["name"]
+    email = claims["email"]
     mobile_number = claims.get("mobile_number", "")
+    specialty = claims.get("specialty", "")
+    portfolio_url = ""
+    resume_drive_url = ""
+    bio = ""
+    user_settings: Dict[str, Any] = {}
 
     if auth_provider == "cognito":
-        live_user = db.get_portal_user_by_id(claims["user_id"])
+        live_user = db.get_portal_user_by_id(claims["user_id"]) or db.get_portal_user(email)
         if live_user:
             portal_status = live_user.get("portal_access_status", "pending")
             email_verified = bool(live_user.get("email_verified", True))
+            name = live_user.get("name") or name
             mobile_number = live_user.get("mobile_number", mobile_number)
+            specialty = live_user.get("specialty", specialty)
+            portfolio_url = live_user.get("portfolio_url", "")
+            resume_drive_url = live_user.get("resume_drive_url", "")
+            bio = live_user.get("bio", "")
+            user_settings = live_user.get("settings") or {}
         else:
             portal_status = "pending"
+    elif claims.get("role") == "tutor":
+        live_tutor = db.get_tutor(claims["user_id"])
+        if live_tutor:
+            name = live_tutor.get("name") or name
+            specialty = live_tutor.get("specialty", specialty)
+            user_settings = live_tutor.get("settings") or {}
 
     return {
         "user": {
             "user_id": claims["user_id"],
             "role": claims["role"],
-            "name": claims["name"],
-            "email": claims["email"],
+            "name": name,
+            "email": email,
             "mobile_number": mobile_number,
-            "specialty": claims.get("specialty", ""),
+            "specialty": specialty,
+            "portfolio_url": portfolio_url,
+            "resume_drive_url": resume_drive_url,
+            "bio": bio,
+            "settings": user_settings,
             "auth_provider": auth_provider,
             "email_verified": email_verified,
             "portal_access_status": portal_status,
         }
     }
+
+
+@router.put("/me/profile")
+def update_authenticated_user_profile(
+    payload: UserProfileUpdate,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    db: DatabaseService = Depends(get_db),
+):
+    """Update the signed-in user's display name, contact details, and workspace settings."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token.",
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    claims = decode_access_token(token)
+    clean_name = payload.name.strip()
+    if len(clean_name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Display name must be at least 2 characters.",
+        )
+
+    clean_mobile = (
+        _normalize_mobile_number(payload.mobile_number)
+        if payload.mobile_number.strip()
+        else ""
+    )
+    auth_provider = claims.get("auth_provider", "prototype")
+    role = claims.get("role", "student")
+    now = utc_now_iso()
+
+    if auth_provider == "cognito":
+        existing = db.get_portal_user_by_id(claims["user_id"]) or db.get_portal_user(claims["email"])
+        updated_record = {
+            **(existing or {}),
+            "user_id": claims["user_id"],
+            "role": "student",
+            "name": clean_name,
+            "email": claims["email"],
+            "mobile_number": clean_mobile,
+            "specialty": payload.specialty.strip() or "Internship Learner",
+            "portfolio_url": payload.portfolio_url.strip(),
+            "resume_drive_url": payload.resume_drive_url.strip(),
+            "bio": payload.bio.strip(),
+            "settings": payload.settings or {},
+            "auth_provider": "cognito",
+            "email_verified": bool((existing or {}).get("email_verified", claims.get("email_verified", True))),
+            "portal_access_status": (existing or {}).get("portal_access_status", "pending"),
+            "created_at": (existing or {}).get("created_at", now),
+            "updated_at": now,
+        }
+        db.put_portal_user(updated_record)
+        session_user = {
+            "user_id": updated_record["user_id"],
+            "role": "student",
+            "name": updated_record["name"],
+            "email": updated_record["email"],
+            "mobile_number": updated_record["mobile_number"],
+            "specialty": updated_record["specialty"],
+            "portfolio_url": updated_record["portfolio_url"],
+            "resume_drive_url": updated_record["resume_drive_url"],
+            "bio": updated_record["bio"],
+            "settings": updated_record["settings"],
+            "auth_provider": "cognito",
+            "email_verified": updated_record["email_verified"],
+            "portal_access_status": updated_record["portal_access_status"],
+        }
+    elif role == "tutor":
+        clean_email = (payload.email or claims["email"]).strip().lower()
+        updated_tutor = db.update_tutor(
+            claims["user_id"],
+            {
+                "name": clean_name,
+                "email": clean_email,
+                "specialty": payload.specialty.strip(),
+                "settings": payload.settings or {},
+            },
+        )
+        session_user = {
+            "user_id": claims["user_id"],
+            "role": "tutor",
+            "name": updated_tutor.get("name", clean_name),
+            "email": updated_tutor.get("email", clean_email),
+            "mobile_number": clean_mobile,
+            "specialty": updated_tutor.get("specialty", payload.specialty.strip()),
+            "settings": updated_tutor.get("settings") or {},
+            "auth_provider": auth_provider,
+            "email_verified": True,
+            "portal_access_status": "approved",
+        }
+    else:
+        clean_email = (payload.email or claims["email"]).strip().lower()
+        session_user = {
+            "user_id": claims["user_id"],
+            "role": role,
+            "name": clean_name,
+            "email": clean_email,
+            "mobile_number": clean_mobile,
+            "specialty": payload.specialty.strip(),
+            "portfolio_url": payload.portfolio_url.strip(),
+            "resume_drive_url": payload.resume_drive_url.strip(),
+            "bio": payload.bio.strip(),
+            "settings": payload.settings or {},
+            "auth_provider": auth_provider,
+            "email_verified": True,
+            "portal_access_status": "approved",
+        }
+
+    new_token = create_access_token(session_user)
+    return {"token": new_token, "user": session_user}
+
+
+@router.post("/me/change-password")
+def change_authenticated_user_password(
+    payload: ChangePasswordRequest,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Change password for a verified portal learner account."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token.",
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    claims = decode_access_token(token)
+    if claims.get("auth_provider") != "cognito":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password updates are only available for registered learner accounts.",
+        )
+    cognito.change_password(claims["email"], payload.current_password, payload.new_password)
+    return {"changed": True, "message": "Password updated successfully."}
