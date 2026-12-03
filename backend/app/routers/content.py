@@ -1,5 +1,6 @@
 """Tutor content creation, S3 uploads, and lesson preview APIs."""
 
+from typing import Optional
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
@@ -36,12 +37,16 @@ def create_presigned_upload(
         else TutorPermission.EDIT_LESSON
     )
     require_course_permission(db, tutor["tutor_id"], payload.course_id, perm)
-    presigned = storage.create_presigned_upload(
-        course_id=payload.course_id,
-        category=payload.category,
-        file_name=payload.file_name,
-        content_type=payload.content_type,
-    )
+    try:
+        presigned = storage.create_presigned_upload(
+            course_id=payload.course_id,
+            category=payload.category,
+            file_name=payload.file_name,
+            content_type=payload.content_type,
+            replace_s3_key=payload.replace_s3_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     presigned["delivery_url"] = storage.get_delivery_url(presigned.get("s3_key"))
     return presigned
 
@@ -50,6 +55,7 @@ def create_presigned_upload(
 async def upload_file_direct(
     course_id: str = Form(...),
     category: str = Form(...),
+    replace_s3_key: Optional[str] = Form(default=None),
     file: UploadFile = File(...),
     tutor=Depends(get_current_tutor),
     db: DatabaseService = Depends(get_db),
@@ -70,6 +76,7 @@ async def upload_file_direct(
                 file_name=file.filename or "upload.bin",
                 file_obj=file.file,
                 content_type=file.content_type or "application/octet-stream",
+                replace_s3_key=replace_s3_key,
             )
         else:
             data = await file.read()
@@ -79,7 +86,10 @@ async def upload_file_direct(
                 file_name=file.filename or "upload.bin",
                 data=data,
                 content_type=file.content_type or "application/octet-stream",
+                replace_s3_key=replace_s3_key,
             )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (BotoCoreError, ClientError) as exc:
         raise HTTPException(status_code=502, detail=f"S3 upload failed: {exc}") from exc
 

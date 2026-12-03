@@ -234,6 +234,7 @@ class PresignUploadRequest(BaseModel):
     category: str  # "videos", "materials", "assignments", "submissions"
     file_name: str
     content_type: str = "application/octet-stream"
+    replace_s3_key: Optional[str] = None
 
 
 class PresignUploadResponse(BaseModel):

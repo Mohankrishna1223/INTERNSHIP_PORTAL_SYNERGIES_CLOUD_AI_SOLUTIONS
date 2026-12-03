@@ -32,15 +32,32 @@ class StorageService:
         uid = uuid.uuid4().hex[:12]
         return f"courses/{course_id}/{category}/{uid}_{safe_name}"
 
+    def resolve_s3_key(
+        self,
+        course_id: str,
+        category: str,
+        file_name: str,
+        replace_s3_key: Optional[str] = None,
+    ) -> str:
+        """Reuse an existing validated course/category S3 key when replacing, else build a new one."""
+        candidate = (replace_s3_key or "").strip()
+        if candidate:
+            expected_prefix = f"courses/{course_id}/{category}/"
+            if ".." in candidate or not candidate.startswith(expected_prefix) or candidate == expected_prefix:
+                raise ValueError("Invalid replace_s3_key for this course and category.")
+            return candidate
+        return self.build_s3_key(course_id, category, file_name)
+
     def create_presigned_upload(
         self,
         course_id: str,
         category: str,
         file_name: str,
         content_type: str = "application/octet-stream",
+        replace_s3_key: Optional[str] = None,
     ) -> dict:
         """Generate a presigned S3 PUT URL for direct browser uploads."""
-        s3_key = self.build_s3_key(course_id, category, file_name)
+        s3_key = self.resolve_s3_key(course_id, category, file_name, replace_s3_key)
         upload_url = self._s3.generate_presigned_url(
             "put_object",
             Params={
@@ -63,9 +80,10 @@ class StorageService:
         file_name: str,
         data: bytes,
         content_type: str = "application/octet-stream",
+        replace_s3_key: Optional[str] = None,
     ) -> str:
         """Upload raw bytes directly to private S3 bucket and return s3_key."""
-        s3_key = self.build_s3_key(course_id, category, file_name)
+        s3_key = self.resolve_s3_key(course_id, category, file_name, replace_s3_key)
         self._s3.put_object(
             Bucket=self._settings.s3_bucket_name,
             Key=s3_key,
@@ -81,9 +99,10 @@ class StorageService:
         file_name: str,
         file_obj,
         content_type: str = "application/octet-stream",
+        replace_s3_key: Optional[str] = None,
     ) -> str:
         """Stream a file object (supports multipart S3 upload for larger videos)."""
-        s3_key = self.build_s3_key(course_id, category, file_name)
+        s3_key = self.resolve_s3_key(course_id, category, file_name, replace_s3_key)
         self._s3.upload_fileobj(
             Fileobj=file_obj,
             Bucket=self._settings.s3_bucket_name,

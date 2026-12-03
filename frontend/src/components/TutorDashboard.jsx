@@ -533,9 +533,17 @@ export default function TutorDashboard({
     if (!file || !selectedCourseId) return;
     setBusy(true);
     setBanner(null);
-    setVideoUploadState({ status: "uploading", message: `Uploading ${file.name} to S3...` });
+    const existingS3Key = video?.s3_key || "";
+    setVideoUploadState({
+      status: "uploading",
+      message: existingS3Key
+        ? `Replacing existing S3 video with ${file.name}...`
+        : `Uploading ${file.name} to S3...`,
+    });
     try {
-      const uploaded = await portalApi.uploadTutorFile(tutorId, selectedCourseId, "videos", file);
+      const uploaded = await portalApi.uploadTutorFile(tutorId, selectedCourseId, "videos", file, {
+        replaceS3Key: existingS3Key,
+      });
       const fallbackTitle =
         lessonTitle.trim() || file.name.replace(/\.[^/.]+$/, "");
       setVideo((prev) => ({
@@ -547,11 +555,17 @@ export default function TutorDashboard({
         title: prev.title?.trim() || fallbackTitle,
       }));
       setVideoUploadState({ status: "done", message: `Uploaded: ${uploaded.file_name}` });
-      setBanner({ type: "success", text: `Uploaded video: ${uploaded.file_name}` });
+      setBanner({
+        type: "success",
+        text: existingS3Key
+          ? `Replaced video at same S3 location: ${uploaded.s3_key}`
+          : `Uploaded video: ${uploaded.file_name}`,
+      });
     } catch (err) {
       setVideoUploadState({ status: "error", message: `Upload failed: ${err.message}` });
       setBanner({ type: "error", text: err.message });
     } finally {
+      e.target.value = "";
       setBusy(false);
     }
   }

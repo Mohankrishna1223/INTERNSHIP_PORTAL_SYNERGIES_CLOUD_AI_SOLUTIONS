@@ -247,12 +247,35 @@ class InMemoryDB:
 class FakeStorage:
     """In-memory S3/CloudFront double for isolated testing."""
 
-    def create_presigned_upload(self, course_id: str, category: str, file_name: str, content_type: str):
-        key = f"courses/{course_id}/{category}/{file_name}"
+    def _resolve_key(self, course_id: str, category: str, file_name: str, replace_s3_key: Optional[str] = None):
+        if replace_s3_key:
+            expected_prefix = f"courses/{course_id}/{category}/"
+            if ".." in replace_s3_key or not replace_s3_key.startswith(expected_prefix) or replace_s3_key == expected_prefix:
+                raise ValueError("Invalid replace_s3_key for this course and category.")
+            return replace_s3_key
+        return f"courses/{course_id}/{category}/{file_name}"
+
+    def create_presigned_upload(
+        self,
+        course_id: str,
+        category: str,
+        file_name: str,
+        content_type: str,
+        replace_s3_key: Optional[str] = None,
+    ):
+        key = self._resolve_key(course_id, category, file_name, replace_s3_key)
         return {"s3_key": key, "upload_url": f"https://s3.example/{key}", "expires_in": 3600}
 
-    def upload_bytes(self, course_id: str, category: str, file_name: str, data: bytes, content_type: str):
-        return f"courses/{course_id}/{category}/{file_name}"
+    def upload_bytes(
+        self,
+        course_id: str,
+        category: str,
+        file_name: str,
+        data: bytes,
+        content_type: str,
+        replace_s3_key: Optional[str] = None,
+    ):
+        return self._resolve_key(course_id, category, file_name, replace_s3_key)
 
     def get_delivery_url(self, s3_key: Optional[str]):
         return f"https://cdn.example/{s3_key}" if s3_key else None
@@ -926,4 +949,64 @@ async def test_no_duplicate_submissions_on_resubmit_and_grading(client):
     subs_res = await http.get("/api/tutor/assignments/course/course-genai/submissions", headers=headers_a)
     assert subs_res.status_code == 200
     assert len(subs_res.json()["submissions"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_replace_video_overwrites_same_s3_key(client):
+    """Replacing an existing video reuses the exact same S3 key instead of creating a new object."""
+    http, _db = client
+    headers_a = {"X-Tutor-Id": "tutor-a"}
+
+    first_res = await http.post(
+        "/api/tutor/content/uploads/presign",
+        headers=headers_a,
+        json={
+            "course_id": "course-genai",
+            "category": "videos",
+            "file_name": "intro_v1.mp4",
+            "content_type": "video/mp4",
+        },
+    )
+    assert first_res.status_code == 200
+    first_key = first_res.json()["s3_key"]
+    assert first_res.json()["delivery_url"]
+
+    # Presigned replacement keeps exact same S3 key
+    replace_presign = await http.post(
+        "/api/tutor/content/uploads/presign",
+        headers=headers_a,
+        json={
+            "course_id": "course-genai",
+            "category": "videos",
+            "file_name": "intro_v2.mp4",
+            "content_type": "video/mp4",
+            "replace_s3_key": first_key,
+        },
+    )
+    assert replace_presign.status_code == 200
+    assert replace_presign.json()["s3_key"] == first_key
+
+    # Direct replacement keeps exact same S3 key
+    replace_direct = await http.post(
+        "/api/tutor/content/uploads/direct",
+        headers=headers_a,
+        data={"course_id": "course-genai", "category": "videos", "replace_s3_key": first_key},
+        files={"file": ("intro_v2.mp4", b"video-bytes", "video/mp4")},
+    )
+    assert replace_direct.status_code == 200
+    assert replace_direct.json()["s3_key"] == first_key
+
+    # Cross-course or path-traversal replace_s3_key rejected with 400
+    bad_replace = await http.post(
+        "/api/tutor/content/uploads/presign",
+        headers=headers_a,
+        json={
+            "course_id": "course-genai",
+            "category": "videos",
+            "file_name": "hack.mp4",
+            "content_type": "video/mp4",
+            "replace_s3_key": "courses/course-python/videos/other.mp4",
+        },
+    )
+    assert bad_replace.status_code == 400
 

@@ -165,11 +165,18 @@ export const portalApi = {
       body: JSON.stringify(payload),
     }),
 
-  uploadTutorFile: (tutorId, courseId, category, file) => {
+  uploadTutorFile: (tutorId, courseId, category, file, { replaceS3Key = "" } = {}) => {
     const form = new FormData();
     form.append("course_id", courseId);
     form.append("category", category);
+    if (replaceS3Key) {
+      form.append("replace_s3_key", replaceS3Key);
+    }
     form.append("file", file);
+    const presignBody = { course_id: courseId, category };
+    if (replaceS3Key) {
+      presignBody.replace_s3_key = replaceS3Key;
+    }
     return uploadWithPresignFallback({
       file,
       directPath: "/api/tutor/content/uploads/direct",
@@ -177,7 +184,7 @@ export const portalApi = {
       directHeaders: tutorHeaders(tutorId),
       presignPath: "/api/tutor/content/uploads/presign",
       presignHeaders: tutorHeaders(tutorId),
-      presignBody: { course_id: courseId, category },
+      presignBody,
     });
   },
 
