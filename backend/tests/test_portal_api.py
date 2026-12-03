@@ -428,7 +428,9 @@ class FakeCognito:
 async def client():
     settings = get_settings()
     prev_api_key = settings.approver_api_key
+    prev_synergy_api_key = settings.synergy_approver_api_key
     settings.approver_api_key = TEST_APPROVER_API_KEY
+    settings.synergy_approver_api_key = ""
     db = InMemoryDB()
     storage = FakeStorage()
     cognito = FakeCognito()
@@ -441,6 +443,7 @@ async def client():
             yield test_client, db
     finally:
         settings.approver_api_key = prev_api_key
+        settings.synergy_approver_api_key = prev_synergy_api_key
         app.dependency_overrides.clear()
 
 
@@ -1577,9 +1580,15 @@ async def test_single_approver_api_key_guards_all_reviewer_services(client):
     )
     assert sso_perms.status_code == 200
 
-    # Fail closed with 503 if server APPROVER_API_KEY is unconfigured
+    # Fallback to SYNERGY_APPROVER_API_KEY if APPROVER_API_KEY is unset
     settings = get_settings()
     settings.approver_api_key = ""
+    settings.synergy_approver_api_key = TEST_APPROVER_API_KEY
+    fallback_res = await http.post("/api/auth/approver-ticket", headers=APPROVER_HEADERS)
+    assert fallback_res.status_code == 200
+
+    # Fail closed with 503 if neither APPROVER_API_KEY nor SYNERGY_APPROVER_API_KEY is configured
+    settings.synergy_approver_api_key = ""
     unconf_res = await http.post("/api/auth/approver-ticket", headers=APPROVER_HEADERS)
     assert unconf_res.status_code == 503
 

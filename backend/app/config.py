@@ -52,8 +52,14 @@ class Settings(BaseSettings):
     demo_reviewer_password: str = "approver123"
     demo_reviewer_name: str = "Curriculum Lead Reviewer"
     approver_api_key: str = ""
+    synergy_approver_api_key: str = ""
     approver_ticket_ttl_seconds: int = 60
     approver_session_ttl_seconds: int = 1800
+
+    @property
+    def resolved_approver_api_key(self) -> str:
+        """Return whichever env var is set for server-to-server approver access."""
+        return (self.approver_api_key or self.synergy_approver_api_key or "").strip()
 
     @property
     def cors_origins_list(self) -> List[str]:

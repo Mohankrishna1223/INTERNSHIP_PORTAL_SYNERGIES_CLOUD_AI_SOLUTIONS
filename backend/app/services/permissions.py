@@ -99,9 +99,9 @@ def decode_access_token(token: str) -> Dict[str, Any]:
 def require_approver_api_key_header(
     x_approver_api_key: Optional[str] = Header(default=None, alias="X-Approver-Api-Key"),
 ) -> str:
-    """Strictly verify X-Approver-Api-Key against env-configured APPROVER_API_KEY (server-to-server)."""
+    """Strictly verify X-Approver-Api-Key against env-configured approver API key (server-to-server)."""
     settings = get_settings()
-    configured_key = (settings.approver_api_key or "").strip()
+    configured_key = settings.resolved_approver_api_key
     if not configured_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -122,7 +122,7 @@ def require_approver_access(
 ) -> str:
     """Allow access to all Approver services via server X-Approver-Api-Key header or approvals JWT."""
     settings = get_settings()
-    configured_key = (settings.approver_api_key or "").strip()
+    configured_key = settings.resolved_approver_api_key
     supplied_key = (x_approver_api_key or "").strip()
     if supplied_key:
         if not configured_key:
