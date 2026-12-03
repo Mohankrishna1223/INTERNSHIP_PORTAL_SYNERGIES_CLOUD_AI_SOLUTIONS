@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   CheckCircle,
@@ -26,6 +26,92 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [infoMessage, setInfoMessage] = useState("");
+  const [googleClientId, setGoogleClientId] = useState(() =>
+    (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim()
+  );
+  const [googleButtonRendered, setGoogleButtonRendered] = useState(false);
+  const googleBtnRef = useRef(null);
+  const onLoginSuccessRef = useRef(onLoginSuccess);
+  onLoginSuccessRef.current = onLoginSuccess;
+
+  useEffect(() => {
+    let active = true;
+    if (googleClientId) return undefined;
+    portalApi
+      .getGoogleConfig()
+      .then((res) => {
+        if (active && res?.client_id) {
+          setGoogleClientId(String(res.client_id).trim());
+        }
+      })
+      .catch(() => {
+        // Ignore if Google OAuth config endpoint is unreachable
+      });
+    return () => {
+      active = false;
+    };
+  }, [googleClientId]);
+
+  useEffect(() => {
+    if (!googleClientId || (mode !== "signin" && mode !== "tutor_signin")) {
+      setGoogleButtonRendered(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    let attempts = 0;
+
+    function initGoogleButton() {
+      if (cancelled) return false;
+      const gsi = window.google?.accounts?.id;
+      const container = googleBtnRef.current;
+      if (!gsi || !container) return false;
+
+      container.innerHTML = "";
+      gsi.initialize({
+        client_id: googleClientId,
+        callback: async (response) => {
+          if (!response?.credential) return;
+          setError("");
+          setInfoMessage("");
+          setBusy(true);
+          try {
+            const res = await portalApi.googleLogin(response.credential);
+            onLoginSuccessRef.current(res);
+          } catch (err) {
+            setError(err.message || "Google sign-in failed.");
+          } finally {
+            setBusy(false);
+          }
+        },
+      });
+      gsi.renderButton(container, {
+        theme: "outline",
+        size: "large",
+        shape: "pill",
+        text: "continue_with",
+        width: 340,
+      });
+      setGoogleButtonRendered(true);
+      return true;
+    }
+
+    if (initGoogleButton()) {
+      return undefined;
+    }
+
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (initGoogleButton() || attempts >= 24) {
+        clearInterval(timer);
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [googleClientId, mode]);
 
   async function handleSignIn(e) {
     e.preventDefault();
@@ -321,6 +407,64 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                   : "Sign In"}
                 {!busy && <ArrowRight size={16} />}
               </button>
+
+              <div style={{ margin: "16px 0", display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
+                <span className="caption-2 muted">OR</span>
+                <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                <div
+                  ref={googleBtnRef}
+                  style={{
+                    display: googleClientId && googleButtonRendered ? "flex" : "none",
+                    justifyContent: "center",
+                    width: "100%",
+                  }}
+                />
+                {(!googleClientId || !googleButtonRendered) && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ width: "100%", justifyContent: "center" }}
+                    disabled={busy}
+                    onClick={() => {
+                      if (!googleClientId) {
+                        setError(
+                          "Google OAuth is not configured yet. Set GOOGLE_CLIENT_ID in environment variables."
+                        );
+                        return;
+                      }
+                      if (window.google?.accounts?.id) {
+                        window.google.accounts.id.prompt();
+                      } else {
+                        setError("Google Sign-In script is still loading. Please retry in a moment.");
+                      }
+                    }}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    Continue with Google
+                  </button>
+                )}
+              </div>
             </form>
           )}
 

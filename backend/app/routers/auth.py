@@ -7,9 +7,10 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile,
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
-from app.dependencies import get_cognito, get_db, get_storage
+from app.dependencies import get_cognito, get_db, get_google_auth, get_storage
 from app.services.cognito_service import CognitoService
 from app.services.db_service import DatabaseService, utc_now_iso
+from app.services.google_auth_service import GoogleAuthService
 from app.services.permissions import (
     create_access_token,
     decode_access_token,
@@ -119,6 +120,12 @@ class ChangePasswordRequest(BaseModel):
 
     current_password: str = Field(min_length=1)
     new_password: str = Field(min_length=8)
+
+
+class GoogleLoginRequest(BaseModel):
+    """Google Identity Services ID token payload."""
+
+    id_token: str = Field(min_length=16)
 
 
 MAX_AVATAR_BYTES = 4 * 1024 * 1024
@@ -414,6 +421,121 @@ def cognito_login(
     return {"token": token, "user": session_user}
 
 
+@router.get("/google/config")
+def get_google_oauth_config():
+    """Return public Google OAuth Client ID so frontend can render Google Sign-In."""
+    client_id = get_settings().resolved_google_client_id
+    return {"enabled": bool(client_id), "client_id": client_id}
+
+
+@router.post("/google")
+def google_oauth_login(
+    payload: GoogleLoginRequest,
+    db: DatabaseService = Depends(get_db),
+    google_auth: GoogleAuthService = Depends(get_google_auth),
+    storage: StorageService = Depends(get_storage),
+):
+    """Authenticate a verified Google account and map it to Approver, Tutor, or Student role."""
+    google_user = google_auth.verify_id_token(payload.id_token)
+    normalized_email = google_user["email"]
+
+    if _is_cognito_approver(normalized_email, []):
+        session_user = {
+            "user_id": f"google-{google_user['sub']}",
+            "role": "approvals",
+            "name": google_user["name"],
+            "email": normalized_email,
+            "mobile_number": "",
+            "specialty": "Curriculum & Admissions Approvals",
+            "avatar_s3_key": "",
+            "avatar_url": google_user.get("picture", ""),
+            "auth_provider": "google",
+            "email_verified": True,
+            "portal_access_status": "approved",
+        }
+        token = create_access_token(session_user)
+        return {"token": token, "user": session_user}
+
+    tutor = db.get_tutor_by_email(normalized_email)
+    if tutor:
+        if not tutor.get("active", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your Tutor account has been deactivated by the administrator.",
+            )
+        avatar_s3_key = tutor.get("avatar_s3_key", "")
+        session_user = {
+            "user_id": tutor["tutor_id"],
+            "role": "tutor",
+            "name": tutor.get("name") or google_user["name"],
+            "email": normalized_email,
+            "mobile_number": tutor.get("mobile_number", ""),
+            "specialty": tutor.get("specialty", ""),
+            "avatar_s3_key": avatar_s3_key,
+            "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key) or google_user.get("picture", ""),
+            "settings": tutor.get("settings") or {},
+            "auth_provider": "google",
+            "email_verified": True,
+            "portal_access_status": "approved",
+        }
+        token = create_access_token(session_user)
+        return {"token": token, "user": session_user}
+
+    now = utc_now_iso()
+    existing = db.get_portal_user(normalized_email)
+    portal_status = (existing or {}).get("portal_access_status", "pending")
+    if portal_status == "blocked":
+        reason = ((existing or {}).get("block_reason") or "").strip()
+        suffix = f" Reason: {reason}" if reason else ""
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Your account has been blocked by the administrator.{suffix}",
+        )
+    user_id = (existing or {}).get("user_id") or f"google-{google_user['sub']}"
+    user_record = {
+        **(existing or {}),
+        "user_id": user_id,
+        "role": "student",
+        "name": (existing or {}).get("name") or google_user["name"],
+        "email": normalized_email,
+        "mobile_number": (existing or {}).get("mobile_number", ""),
+        "specialty": (existing or {}).get("specialty") or "Internship Learner",
+        "portfolio_url": (existing or {}).get("portfolio_url", ""),
+        "resume_drive_url": (existing or {}).get("resume_drive_url", ""),
+        "bio": (existing or {}).get("bio", ""),
+        "avatar_s3_key": (existing or {}).get("avatar_s3_key", ""),
+        "settings": (existing or {}).get("settings", {}),
+        "auth_provider": "google",
+        "email_verified": True,
+        "portal_access_status": portal_status,
+        "created_at": (existing or {}).get("created_at", now),
+        "updated_at": now,
+    }
+    db.put_portal_user(user_record)
+    avatar_s3_key = user_record.get("avatar_s3_key", "")
+    session_user = {
+        "user_id": user_record["user_id"],
+        "role": "student",
+        "name": user_record["name"],
+        "email": user_record["email"],
+        "mobile_number": user_record.get("mobile_number", ""),
+        "specialty": user_record["specialty"],
+        "portfolio_url": user_record.get("portfolio_url", ""),
+        "resume_drive_url": user_record.get("resume_drive_url", ""),
+        "bio": user_record.get("bio", ""),
+        "avatar_s3_key": avatar_s3_key,
+        "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key) or google_user.get("picture", ""),
+        "settings": user_record.get("settings", {}),
+        "auth_provider": "google",
+        "email_verified": True,
+        "portal_access_status": user_record["portal_access_status"],
+        "permissions": resolve_user_permissions(user_record),
+        "block_reason": user_record.get("block_reason", ""),
+    }
+    token = create_access_token(session_user)
+    return {"token": token, "user": session_user}
+
+
 @router.post("/cognito/tutor-login")
 def cognito_tutor_login(
     payload: LoginRequest,
@@ -455,6 +577,121 @@ def cognito_tutor_login(
     return {"token": token, "user": session_user}
 
 
+@router.get("/google/config")
+def get_google_oauth_config():
+    """Return public Google OAuth Client ID so frontend can render Google Sign-In."""
+    client_id = get_settings().resolved_google_client_id
+    return {"enabled": bool(client_id), "client_id": client_id}
+
+
+@router.post("/google")
+def google_oauth_login(
+    payload: GoogleLoginRequest,
+    db: DatabaseService = Depends(get_db),
+    google_auth: GoogleAuthService = Depends(get_google_auth),
+    storage: StorageService = Depends(get_storage),
+):
+    """Authenticate a verified Google account and map it to Approver, Tutor, or Student role."""
+    google_user = google_auth.verify_id_token(payload.id_token)
+    normalized_email = google_user["email"]
+
+    if _is_cognito_approver(normalized_email, []):
+        session_user = {
+            "user_id": f"google-{google_user['sub']}",
+            "role": "approvals",
+            "name": google_user["name"],
+            "email": normalized_email,
+            "mobile_number": "",
+            "specialty": "Curriculum & Admissions Approvals",
+            "avatar_s3_key": "",
+            "avatar_url": google_user.get("picture", ""),
+            "auth_provider": "google",
+            "email_verified": True,
+            "portal_access_status": "approved",
+        }
+        token = create_access_token(session_user)
+        return {"token": token, "user": session_user}
+
+    tutor = db.get_tutor_by_email(normalized_email)
+    if tutor:
+        if not tutor.get("active", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your Tutor account has been deactivated by the administrator.",
+            )
+        avatar_s3_key = tutor.get("avatar_s3_key", "")
+        session_user = {
+            "user_id": tutor["tutor_id"],
+            "role": "tutor",
+            "name": tutor.get("name") or google_user["name"],
+            "email": normalized_email,
+            "mobile_number": tutor.get("mobile_number", ""),
+            "specialty": tutor.get("specialty", ""),
+            "avatar_s3_key": avatar_s3_key,
+            "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key) or google_user.get("picture", ""),
+            "settings": tutor.get("settings") or {},
+            "auth_provider": "google",
+            "email_verified": True,
+            "portal_access_status": "approved",
+        }
+        token = create_access_token(session_user)
+        return {"token": token, "user": session_user}
+
+    now = utc_now_iso()
+    existing = db.get_portal_user(normalized_email)
+    portal_status = (existing or {}).get("portal_access_status", "pending")
+    if portal_status == "blocked":
+        reason = ((existing or {}).get("block_reason") or "").strip()
+        suffix = f" Reason: {reason}" if reason else ""
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Your account has been blocked by the administrator.{suffix}",
+        )
+    user_id = (existing or {}).get("user_id") or f"google-{google_user['sub']}"
+    user_record = {
+        **(existing or {}),
+        "user_id": user_id,
+        "role": "student",
+        "name": (existing or {}).get("name") or google_user["name"],
+        "email": normalized_email,
+        "mobile_number": (existing or {}).get("mobile_number", ""),
+        "specialty": (existing or {}).get("specialty") or "Internship Learner",
+        "portfolio_url": (existing or {}).get("portfolio_url", ""),
+        "resume_drive_url": (existing or {}).get("resume_drive_url", ""),
+        "bio": (existing or {}).get("bio", ""),
+        "avatar_s3_key": (existing or {}).get("avatar_s3_key", ""),
+        "settings": (existing or {}).get("settings", {}),
+        "auth_provider": "google",
+        "email_verified": True,
+        "portal_access_status": portal_status,
+        "created_at": (existing or {}).get("created_at", now),
+        "updated_at": now,
+    }
+    db.put_portal_user(user_record)
+    avatar_s3_key = user_record.get("avatar_s3_key", "")
+    session_user = {
+        "user_id": user_record["user_id"],
+        "role": "student",
+        "name": user_record["name"],
+        "email": user_record["email"],
+        "mobile_number": user_record.get("mobile_number", ""),
+        "specialty": user_record["specialty"],
+        "portfolio_url": user_record.get("portfolio_url", ""),
+        "resume_drive_url": user_record.get("resume_drive_url", ""),
+        "bio": user_record.get("bio", ""),
+        "avatar_s3_key": avatar_s3_key,
+        "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key) or google_user.get("picture", ""),
+        "settings": user_record.get("settings", {}),
+        "auth_provider": "google",
+        "email_verified": True,
+        "portal_access_status": user_record["portal_access_status"],
+        "permissions": resolve_user_permissions(user_record),
+        "block_reason": user_record.get("block_reason", ""),
+    }
+    token = create_access_token(session_user)
+    return {"token": token, "user": session_user}
+
+
 @router.post("/cognito/request-access")
 def request_cognito_portal_access(
     payload: PortalAccessRequestNote | None = None,
@@ -469,10 +706,10 @@ def request_cognito_portal_access(
         )
     token = authorization.split(" ", 1)[1].strip()
     claims = decode_access_token(token)
-    if claims.get("auth_provider") != "cognito":
+    if claims.get("auth_provider") not in ("cognito", "google"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only Cognito user accounts require portal access approval.",
+            detail="Only Cognito or Google user accounts require portal access approval.",
         )
 
     normalized_email = claims["email"].strip().lower()
@@ -489,7 +726,7 @@ def request_cognito_portal_access(
         "email": normalized_email,
         "mobile_number": (existing or {}).get("mobile_number") or claims.get("mobile_number", ""),
         "specialty": claims.get("specialty", "Internship Learner"),
-        "auth_provider": "cognito",
+        "auth_provider": claims.get("auth_provider", "cognito"),
         "email_verified": bool((existing or {}).get("email_verified", claims.get("email_verified", True))),
         "portal_access_status": next_status,
         "access_note": note_text,
@@ -541,7 +778,7 @@ def get_authenticated_user(
     elif claims.get("role") == "student":
         live_user = db.get_portal_user_by_id(claims["user_id"]) or db.get_portal_user(email)
         if live_user:
-            if auth_provider == "cognito":
+            if auth_provider in ("cognito", "google"):
                 portal_status = live_user.get("portal_access_status", "pending")
                 email_verified = bool(live_user.get("email_verified", True))
             name = live_user.get("name") or name
@@ -555,9 +792,9 @@ def get_authenticated_user(
             block_reason = live_user.get("block_reason", "")
             permissions = resolve_user_permissions(live_user)
         else:
-            if auth_provider == "cognito":
+            if auth_provider in ("cognito", "google"):
                 portal_status = "pending"
-            permissions = resolve_user_permissions(None) if auth_provider != "cognito" else []
+            permissions = resolve_user_permissions(None) if auth_provider not in ("cognito", "google") else []
 
     return {
         "user": {
@@ -639,11 +876,11 @@ def update_authenticated_user_profile(
         }
     else:
         existing = db.get_portal_user_by_id(claims["user_id"]) or db.get_portal_user(claims["email"])
-        target_email = claims["email"] if auth_provider == "cognito" else (payload.email or claims["email"]).strip().lower()
+        target_email = claims["email"] if auth_provider in ("cognito", "google") else (payload.email or claims["email"]).strip().lower()
         avatar_s3_key = (existing or {}).get("avatar_s3_key", claims.get("avatar_s3_key", ""))
         portal_status = (
             (existing or {}).get("portal_access_status", "pending")
-            if auth_provider == "cognito"
+            if auth_provider in ("cognito", "google")
             else "approved"
         )
         updated_record = {
@@ -789,7 +1026,7 @@ def _persist_user_avatar(
         existing = db.get_portal_user_by_id(claims["user_id"]) or db.get_portal_user(claims["email"])
         portal_status = (
             (existing or {}).get("portal_access_status", claims.get("portal_access_status", "pending"))
-            if auth_provider == "cognito"
+            if auth_provider in ("cognito", "google")
             else "approved"
         )
         updated_record = {

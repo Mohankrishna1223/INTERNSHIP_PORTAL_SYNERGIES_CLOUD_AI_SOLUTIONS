@@ -144,6 +144,9 @@ class DatabaseService:
         self._table("tutors").put_item(Item=_to_dynamo(updated))
         return updated
 
+    def delete_tutor(self, tutor_id: str) -> None:
+        self._table("tutors").delete_item(Key={"tutor_id": tutor_id})
+
     def get_tutor_assignment(self, course_id: str, tutor_id: str) -> Optional[Dict[str, Any]]:
         resp = self._table("course_tutor_assignments").get_item(
             Key={"course_id": course_id, "tutor_id": tutor_id}
@@ -452,3 +455,17 @@ class DatabaseService:
             if item.get("record_type") == "portal_user"
         ]
         return sorted(items, key=lambda u: u.get("created_at", ""), reverse=True)
+
+    def delete_portal_user(self, user_id: str, email: str = "") -> None:
+        target_email = (email or "").strip().lower()
+        if not target_email:
+            found = self.get_portal_user_by_id(user_id)
+            target_email = ((found or {}).get("email") or "").strip().lower()
+        if target_email:
+            self._table("internship_applications").delete_item(
+                Key={"application_id": f"portal-user::{target_email}"}
+            )
+        for app_item in self.list_applications_by_student(user_id):
+            app_id = app_item.get("application_id")
+            if app_id:
+                self._table("internship_applications").delete_item(Key={"application_id": app_id})

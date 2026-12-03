@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from app.config import get_settings
-from app.dependencies import get_cognito, get_db, get_storage
+from app.dependencies import get_cognito, get_db, get_google_auth, get_storage
 from app.main import app
 from app.services.db_service import utc_now_iso
 
@@ -100,6 +100,9 @@ class InMemoryDB:
             return None
         self.tutors[tutor_id] = {**self.tutors[tutor_id], **updates, "tutor_id": tutor_id}
         return deepcopy(self.tutors[tutor_id])
+
+    def delete_tutor(self, tutor_id: str):
+        self.tutors.pop(tutor_id, None)
 
     def get_tutor_assignment(self, course_id: str, tutor_id: str):
         for item in self.tutor_assignments:
@@ -296,6 +299,15 @@ class InMemoryDB:
     def list_portal_users(self):
         return deepcopy(list(getattr(self, "portal_users", {}).values()))
 
+    def delete_portal_user(self, user_id: str, email: str = ""):
+        target_email = (email or "").strip().lower()
+        if not target_email:
+            found = self.get_portal_user_by_id(user_id)
+            target_email = ((found or {}).get("email") or "").strip().lower()
+        if target_email and hasattr(self, "portal_users"):
+            self.portal_users.pop(target_email, None)
+        self.applications = [a for a in self.applications if a.get("student_id") != user_id]
+
     def put_approver_ticket(self, ticket_item: Dict[str, Any]):
         if not hasattr(self, "approver_tickets"):
             self.approver_tickets = {}
@@ -434,18 +446,61 @@ class FakeCognito:
         user["password"] = new_password
         return {"changed": True}
 
+    def delete_user(self, email: str):
+        norm = (email or "").strip().lower()
+        return self.users.pop(norm, None) is not None
+
+
+class FakeGoogleAuth:
+    """In-memory Google ID token verifier double for testing Google OAuth role mapping."""
+
+    def __init__(self):
+        self.tokens: Dict[str, Dict[str, Any]] = {
+            "google-token-student": {
+                "sub": "g-student-1",
+                "email": "gstudent@gmail.com",
+                "name": "Google Learner",
+                "picture": "https://cdn.example/g-student.png",
+                "email_verified": True,
+            },
+            "google-token-tutor": {
+                "sub": "g-tutor-1",
+                "email": "tutor.a@synergiescloud.ai",
+                "name": "Tutor A — Dr. Aarav Sharma",
+                "picture": "",
+                "email_verified": True,
+            },
+            "google-token-approver": {
+                "sub": "g-approver-1",
+                "email": "lead.approver@synergiescloud.ai",
+                "name": "Lead Google Approver",
+                "picture": "",
+                "email_verified": True,
+            },
+        }
+
+    def verify_id_token(self, id_token: str) -> Dict[str, Any]:
+        user = self.tokens.get((id_token or "").strip())
+        if not user:
+            raise HTTPException(status_code=401, detail="Invalid Google ID token.")
+        return deepcopy(user)
+
 
 @pytest_asyncio.fixture()
 async def client():
     settings = get_settings()
     prev_approver_emails = settings.approver_emails
+    prev_google_client_id = settings.google_client_id
     settings.approver_emails = ""
+    settings.google_client_id = "test-google-client-id.apps.googleusercontent.com"
     db = InMemoryDB()
     storage = FakeStorage()
     cognito = FakeCognito()
+    google_auth = FakeGoogleAuth()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_cognito] = lambda: cognito
+    app.dependency_overrides[get_google_auth] = lambda: google_auth
     transport = httpx.ASGITransport(app=app)
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as test_client:
@@ -460,6 +515,7 @@ async def client():
     finally:
         APPROVER_HEADERS.clear()
         settings.approver_emails = prev_approver_emails
+        settings.google_client_id = prev_google_client_id
         app.dependency_overrides.clear()
 
 
@@ -1618,4 +1674,78 @@ async def test_cognito_approver_login_and_role_isolation(client):
         headers={"Authorization": f"Bearer {allowlisted_login.json()['token']}"},
     )
     assert allowed_perms.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_all_roles_and_reviewer_remove_student_tutor(client):
+    """Verify Google OAuth role resolution and Reviewer removal of both students and tutors."""
+    from app.services.google_auth_service import GoogleAuthService
+
+    http, db = client
+    settings = get_settings()
+
+    # Google config endpoint exposes public client ID
+    cfg_res = await http.get("/api/auth/google/config")
+    assert cfg_res.status_code == 200
+    assert cfg_res.json()["enabled"] is True
+    assert cfg_res.json()["client_id"] == "test-google-client-id.apps.googleusercontent.com"
+
+    # Real GoogleAuthService fails closed (503) if GOOGLE_CLIENT_ID is unconfigured
+    prev_gid = settings.google_client_id
+    settings.google_client_id = ""
+    with pytest.raises(HTTPException) as exc_info:
+        GoogleAuthService().verify_id_token("a.b.c")
+    assert exc_info.value.status_code == 503
+    settings.google_client_id = prev_gid
+
+    # 1. Google Sign-In for a new learner creates a pending portal_user visible to Reviewer
+    g_student_res = await http.post("/api/auth/google", json={"id_token": "google-token-student"})
+    assert g_student_res.status_code == 200
+    g_student_body = g_student_res.json()
+    assert g_student_body["user"]["role"] == "student"
+    assert g_student_body["user"]["auth_provider"] == "google"
+    assert g_student_body["user"]["portal_access_status"] == "pending"
+    g_student_id = g_student_body["user"]["user_id"]
+
+    users_list = (await http.get("/api/reviewer/users", headers=APPROVER_HEADERS)).json()["users"]
+    assert any(u["user_id"] == g_student_id for u in users_list)
+
+    # Approve Google learner and verify /api/auth/me reflects approved status
+    approve_g = await http.post(f"/api/reviewer/users/{g_student_id}/approve", headers=APPROVER_HEADERS)
+    assert approve_g.status_code == 200
+    me_g = await http.get("/api/auth/me", headers={"Authorization": f"Bearer {g_student_body['token']}"})
+    assert me_g.status_code == 200
+    assert me_g.json()["user"]["portal_access_status"] == "approved"
+
+    # 2. Google Sign-In matching an active Tutor maps directly to tutor role
+    g_tutor_res = await http.post("/api/auth/google", json={"id_token": "google-token-tutor"})
+    assert g_tutor_res.status_code == 200
+    assert g_tutor_res.json()["user"]["role"] == "tutor"
+    assert g_tutor_res.json()["user"]["user_id"] == "tutor-a"
+
+    # 3. Google Sign-In matching APPROVER_EMAILS maps directly to approvals role
+    settings.approver_emails = "lead.approver@synergiescloud.ai"
+    g_approver_res = await http.post("/api/auth/google", json={"id_token": "google-token-approver"})
+    assert g_approver_res.status_code == 200
+    assert g_approver_res.json()["user"]["role"] == "approvals"
+    assert g_approver_res.json()["user"]["auth_provider"] == "google"
+    g_approver_headers = {"Authorization": f"Bearer {g_approver_res.json()['token']}"}
+
+    # 4. Approver removes the student permanently
+    del_student = await http.delete(f"/api/reviewer/users/{g_student_id}", headers=g_approver_headers)
+    assert del_student.status_code == 200
+    assert del_student.json()["deleted"] is True
+    assert db.get_portal_user_by_id(g_student_id) is None
+    repeat_del_student = await http.delete(f"/api/reviewer/users/{g_student_id}", headers=g_approver_headers)
+    assert repeat_del_student.status_code == 404
+
+    # 5. Approver removes a tutor permanently and clears all course assignments
+    assert len(db.list_assignments_for_tutor("tutor-a")) > 0
+    del_tutor = await http.delete("/api/reviewer/tutors/tutor-a", headers=g_approver_headers)
+    assert del_tutor.status_code == 200
+    assert del_tutor.json()["deleted"] is True
+    assert db.get_tutor("tutor-a") is None
+    assert db.list_assignments_for_tutor("tutor-a") == []
+    repeat_del_tutor = await http.delete("/api/reviewer/tutors/tutor-a", headers=g_approver_headers)
+    assert repeat_del_tutor.status_code == 404
 

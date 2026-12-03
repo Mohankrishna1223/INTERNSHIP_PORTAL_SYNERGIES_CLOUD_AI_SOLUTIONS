@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     cognito_client_id: str = ""
     cognito_client_secret: str = ""
 
+    google_client_id: str = ""
+    vite_google_client_id: str = ""
+
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     auth_secret_key: str = "synergies-portal-dev-signing-key-change-in-prod"
@@ -50,6 +53,11 @@ class Settings(BaseSettings):
     demo_tutor_password: str = "tutor123"
     demo_reviewer_name: str = "Curriculum Lead Reviewer"
     approver_emails: str = ""
+
+    @property
+    def resolved_google_client_id(self) -> str:
+        """Return configured Google OAuth Client ID."""
+        return (self.google_client_id or self.vite_google_client_id or "").strip()
 
     @property
     def approver_emails_list(self) -> List[str]:

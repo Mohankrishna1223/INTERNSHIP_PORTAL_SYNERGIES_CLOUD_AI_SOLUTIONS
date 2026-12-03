@@ -473,7 +473,7 @@ def list_portal_users_for_approval(db: DatabaseService = Depends(get_db)):
     """List verified-signup portal users awaiting Reviewer portal access approval."""
     users = [
         u for u in db.list_portal_users()
-        if u.get("auth_provider", "cognito") == "cognito"
+        if u.get("auth_provider", "cognito") in ("cognito", "google")
     ]
     order_rank = {"pending": 0, "rejected": 1, "approved": 2}
     users.sort(key=lambda u: order_rank.get(u.get("portal_access_status", "pending"), 9))
@@ -664,7 +664,7 @@ def get_permission_manager_dashboard(db: DatabaseService = Depends(get_db)):
     """Return user scopes, tutor course scopes, courses, and portal access summary for the Permission Manager."""
     portal_users = [
         u for u in db.list_portal_users()
-        if u.get("auth_provider", "cognito") == "cognito"
+        if u.get("auth_provider", "cognito") in ("cognito", "google")
     ]
     courses = db.list_courses()
     course_map = {c["course_id"]: c for c in courses}
@@ -874,6 +874,54 @@ def update_tutor_permissions(
                 for a in assignments
             ],
         }
+    }
+
+
+@reviewer_router.delete("/users/{user_id}")
+def remove_portal_user(
+    user_id: str,
+    db: DatabaseService = Depends(get_db),
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Permanently remove a registered student/learner from the portal (and Cognito when IAM-enabled)."""
+    user_item = db.get_portal_user_by_id(user_id)
+    if not user_item:
+        raise HTTPException(status_code=404, detail="Registered user not found.")
+
+    email = (user_item.get("email") or "").strip().lower()
+    name = user_item.get("name") or email or user_id
+    db.delete_portal_user(user_id, email)
+    cognito.delete_user(email)
+    return {
+        "deleted": True,
+        "user_id": user_id,
+        "email": email,
+        "message": f"Removed student {name} from the portal.",
+    }
+
+
+@reviewer_router.delete("/tutors/{tutor_id}")
+def remove_tutor(
+    tutor_id: str,
+    db: DatabaseService = Depends(get_db),
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Permanently remove a tutor, clear all course assignments, and clean up Cognito if enabled."""
+    tutor = db.get_tutor(tutor_id)
+    if not tutor:
+        raise HTTPException(status_code=404, detail="Tutor not found.")
+
+    email = (tutor.get("email") or "").strip().lower()
+    name = tutor.get("name") or email or tutor_id
+    for assignment in db.list_assignments_for_tutor(tutor_id):
+        db.delete_tutor_assignment(assignment["course_id"], tutor_id)
+    db.delete_tutor(tutor_id)
+    cognito.delete_user(email)
+    return {
+        "deleted": True,
+        "tutor_id": tutor_id,
+        "email": email,
+        "message": f"Removed tutor {name} and cleared their course assignments.",
     }
 
 

@@ -312,7 +312,7 @@ export default function App() {
 
   const isCognitoPendingApproval =
     Boolean(authUser) &&
-    authUser.auth_provider === "cognito" &&
+    (authUser.auth_provider === "cognito" || authUser.auth_provider === "google") &&
     authUser.portal_access_status !== "approved";
 
   const roleMeta = activeRole ? ROLE_META[activeRole] : null;

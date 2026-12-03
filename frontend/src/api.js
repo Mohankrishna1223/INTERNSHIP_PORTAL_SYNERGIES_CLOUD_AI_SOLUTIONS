@@ -225,6 +225,15 @@ export const portalApi = {
       body: JSON.stringify({ email, password }),
     }),
 
+  getGoogleConfig: () => request("/api/auth/google/config"),
+
+  googleLogin: (idToken) =>
+    request("/api/auth/google", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id_token: idToken }),
+    }),
+
   requestPortalAccess: (token, note = "") =>
     request("/api/auth/cognito/request-access", {
       method: "POST",
@@ -462,6 +471,18 @@ export const portalApi = {
         "X-Reviewer-Name": reviewerName,
       }),
       body: JSON.stringify(payload),
+    }),
+
+  removePortalUser: (userId) =>
+    request(`/api/reviewer/users/${userId}`, {
+      method: "DELETE",
+      headers: reviewerHeaders(),
+    }),
+
+  removeTutor: (tutorId) =>
+    request(`/api/reviewer/tutors/${tutorId}`, {
+      method: "DELETE",
+      headers: reviewerHeaders(),
     }),
 
   getTutorCourseProgress: (tutorId, courseId) =>

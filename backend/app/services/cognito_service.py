@@ -206,6 +206,32 @@ class CognitoService:
             "provision_mode": "otp",
         }
 
+    def delete_user(self, email: str) -> bool:
+        """Best-effort removal of a user from AWS Cognito when admin IAM credentials are available."""
+        normalized_email = (email or "").strip().lower()
+        if not normalized_email:
+            return False
+        pool_id = (self._settings.cognito_user_pool_id or "").strip()
+        if not pool_id and self._injected_client is None:
+            return False
+        has_aws_creds = bool(
+            (self._settings.aws_access_key_id or "").strip()
+            and (self._settings.aws_secret_access_key or "").strip()
+        )
+        if not has_aws_creds and self._injected_client is None:
+            return False
+        admin_client = self._get_admin_client()
+        if not hasattr(admin_client, "admin_delete_user"):
+            return False
+        try:
+            admin_client.admin_delete_user(
+                UserPoolId=pool_id or "test-pool",
+                Username=normalized_email,
+            )
+            return True
+        except (ClientError, BotoCoreError):
+            return False
+
     def confirm_sign_up(self, email: str, code: str) -> Dict[str, Any]:
         """Confirm email address using the OTP code emailed by AWS Cognito."""
         _, client_id = self._require_configured()

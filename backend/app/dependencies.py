@@ -3,6 +3,7 @@
 from functools import lru_cache
 from app.services.cognito_service import CognitoService
 from app.services.db_service import DatabaseService
+from app.services.google_auth_service import GoogleAuthService
 from app.services.storage_service import StorageService
 
 
@@ -22,3 +23,9 @@ def get_storage() -> StorageService:
 def get_cognito() -> CognitoService:
     """Return shared AWS Cognito service instance."""
     return CognitoService()
+
+
+@lru_cache
+def get_google_auth() -> GoogleAuthService:
+    """Return shared Google OAuth verification service instance."""
+    return GoogleAuthService()

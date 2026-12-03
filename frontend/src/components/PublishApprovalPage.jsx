@@ -79,6 +79,7 @@ export default function PublishApprovalPage({
     permissions: ["view", "upload_video", "edit_lesson", "create_assignment", "publish_lesson", "view_progress"],
   });
   const [showNewTutorPassword, setShowNewTutorPassword] = useState(false);
+  const [showAddTutorForm, setShowAddTutorForm] = useState(false);
   const [pendingTutorOtpEmail, setPendingTutorOtpEmail] = useState("");
   const [pendingTutorOtpCode, setPendingTutorOtpCode] = useState("");
   const [publishPendingCount, setPublishPendingCount] = useState(0);
@@ -368,6 +369,34 @@ export default function PublishApprovalPage({
     }
   }
 
+  async function handleRemoveUser(userItem) {
+    if (
+      !window.confirm(
+        `Remove student ${userItem.name} (${userItem.email}) from the portal? This action cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setBanner(null);
+    setActionProgress({
+      title: "Removing Student...",
+      subtitle: `Deleting portal record for ${userItem.name}...`,
+      percent: 50,
+    });
+    try {
+      const res = await portalApi.removePortalUser(userItem.user_id);
+      await loadAllApprovals();
+      setBanner({
+        type: "warning",
+        text: res.message || `Removed student ${userItem.name}.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
   function toggleTutorCourseScope(tutorId, courseId, permKey) {
     const key = `${tutorId}::${courseId}`;
     setTutorCoursePermsDraft((prev) => {
@@ -396,6 +425,34 @@ export default function PublishApprovalPage({
         text: nextActive
           ? `${tutor.name} can now access Tutor Studio.`
           : `${tutor.name} has been blocked from Tutor Studio.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleRemoveTutor(tutor) {
+    if (
+      !window.confirm(
+        `Remove tutor ${tutor.name} (${tutor.email}) and clear all course assignments?`
+      )
+    ) {
+      return;
+    }
+    setBanner(null);
+    setActionProgress({
+      title: "Removing Tutor...",
+      subtitle: `Removing ${tutor.name} and course assignments...`,
+      percent: 50,
+    });
+    try {
+      const res = await portalApi.removeTutor(tutor.tutor_id);
+      await loadAllApprovals();
+      setBanner({
+        type: "warning",
+        text: res.message || `Removed tutor ${tutor.name}.`,
       });
     } catch (err) {
       setBanner({ type: "error", text: err.message });
@@ -503,8 +560,10 @@ export default function PublishApprovalPage({
       );
       if (!res.email_confirmed) {
         setPendingTutorOtpEmail(newTutorForm.email.trim().toLowerCase());
+        setShowAddTutorForm(true);
       } else {
         setPendingTutorOtpEmail("");
+        setShowAddTutorForm(false);
       }
       setNewTutorForm({
         name: "",
@@ -543,6 +602,7 @@ export default function PublishApprovalPage({
       });
       setPendingTutorOtpEmail("");
       setPendingTutorOtpCode("");
+      setShowAddTutorForm(false);
       await loadAllApprovals();
       setBanner({
         type: "success",
@@ -879,6 +939,14 @@ export default function PublishApprovalPage({
                             <Prohibit size={16} /> Block User
                           </button>
                         )}
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={() => handleRemoveUser(u)}
+                          disabled={Boolean(actionProgress)}
+                        >
+                          <Trash size={16} /> Remove Student
+                        </button>
                       </div>
                     </div>
 
@@ -947,21 +1015,39 @@ export default function PublishApprovalPage({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <div className="card">
-                <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+                <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: showAddTutorForm || pendingTutorOtpEmail ? 16 : 0 }}>
                   <div className="row-gap">
                     <UserPlus size={18} color="var(--brand)" />
                     <div>
                       <h3 className="card-title" style={{ margin: 0 }}>
-                        Register New Tutor (Cognito + Course Scope)
+                        Tutor Accounts &amp; Course Scope
                       </h3>
                       <div className="caption-2 muted">
-                        Create a Tutor account with Login Email &amp; Password directly in Cognito and grant initial course permissions.
+                        Add a new Tutor account in Cognito or manage permissions and removal for existing tutors.
                       </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    className={`btn ${showAddTutorForm ? "btn-outline" : "btn-primary"}`}
+                    onClick={() => setShowAddTutorForm((prev) => !prev)}
+                    disabled={Boolean(actionProgress)}
+                  >
+                    {showAddTutorForm ? (
+                      <>
+                        <XCircle size={16} /> Cancel
+                      </>
+                    ) : (
+                      <>
+                        <Plus size={16} /> Add New Tutor
+                      </>
+                    )}
+                  </button>
                 </div>
 
-                {pendingTutorOtpEmail && (
+                {(showAddTutorForm || pendingTutorOtpEmail) && (
+                  <>
+                    {pendingTutorOtpEmail && (
                   <form
                     onSubmit={handleConfirmNewTutorOtp}
                     className="alert alert-warning"
@@ -1136,6 +1222,8 @@ export default function PublishApprovalPage({
                     <UserPlus size={16} /> Register New Tutor in Cognito
                   </button>
                 </form>
+                  </>
+                )}
               </div>
 
               {filteredPermTutors.length === 0 ? (
@@ -1169,22 +1257,32 @@ export default function PublishApprovalPage({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          className={`btn ${t.active ? "btn-danger" : "btn-success"}`}
-                          onClick={() => handleToggleTutorActive(t)}
-                          disabled={Boolean(actionProgress)}
-                        >
-                          {t.active ? (
-                            <>
-                              <Prohibit size={16} /> Block Tutor Access
-                            </>
-                          ) : (
-                            <>
-                              <LockOpen size={16} /> Activate Tutor
-                            </>
-                          )}
-                        </button>
+                        <div className="row-gap" style={{ flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className={`btn ${t.active ? "btn-danger" : "btn-success"}`}
+                            onClick={() => handleToggleTutorActive(t)}
+                            disabled={Boolean(actionProgress)}
+                          >
+                            {t.active ? (
+                              <>
+                                <Prohibit size={16} /> Block Tutor Access
+                              </>
+                            ) : (
+                              <>
+                                <LockOpen size={16} /> Activate Tutor
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => handleRemoveTutor(t)}
+                            disabled={Boolean(actionProgress)}
+                          >
+                            <Trash size={16} /> Remove Tutor
+                          </button>
+                        </div>
                       </div>
 
                       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1384,6 +1482,14 @@ export default function PublishApprovalPage({
                         <Prohibit size={16} /> Block User
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => handleRemoveUser(userItem)}
+                      disabled={Boolean(actionProgress)}
+                    >
+                      <Trash size={16} /> Remove Student
+                    </button>
                   </div>
                 </div>
               );
