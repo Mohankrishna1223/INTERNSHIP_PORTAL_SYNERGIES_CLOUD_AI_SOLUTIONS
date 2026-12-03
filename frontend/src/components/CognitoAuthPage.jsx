@@ -14,7 +14,7 @@ import {
 import { portalApi } from "../api";
 import { FloatingDotsLoader } from "./LoadingStates";
 
-export default function CognitoAuthPage({ onLoginSuccess, onOpenPrototypeLogin }) {
+export default function CognitoAuthPage({ onLoginSuccess }) {
   const [mode, setMode] = useState("signin"); // "signin" | "signup" | "confirm"
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -417,26 +417,6 @@ export default function CognitoAuthPage({ onLoginSuccess, onOpenPrototypeLogin }
           {busy && (
             <div style={{ marginTop: 12 }}>
               <FloatingDotsLoader inline label="Communicating with AWS Cognito..." />
-            </div>
-          )}
-
-          {onOpenPrototypeLogin && (
-            <div
-              style={{
-                marginTop: 24,
-                paddingTop: 16,
-                borderTop: "1px solid var(--border)",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 8,
-                flexWrap: "wrap",
-              }}
-            >
-              <span className="caption-2 muted">Prototype demo & reviewer/tutor accounts:</span>
-              <button type="button" className="btn btn-outline" onClick={onOpenPrototypeLogin}>
-                Open Prototype Login
-              </button>
             </div>
           )}
         </section>

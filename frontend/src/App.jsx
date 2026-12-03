@@ -8,7 +8,6 @@ import {
   Lock,
   Moon,
   Shield,
-  ShieldCheck,
   SignOut,
   Sun,
   UserCircle,
@@ -32,7 +31,8 @@ const ROLE_ROUTES = {
   approvals: "/approvals",
 };
 
-const UNAUTH_ROUTES = ["/login", "/cognito-login"];
+const PROTOTYPE_LOGIN_ROUTE = "/prototype-login";
+const UNAUTH_ROUTES = ["/login", "/cognito-login", PROTOTYPE_LOGIN_ROUTE];
 
 const ROLE_META = {
   student: {
@@ -240,7 +240,7 @@ export default function App() {
   }
 
   function handleLogout() {
-    const returnPath = authUser?.auth_provider === "cognito" ? "/cognito-login" : "/login";
+    const returnPath = authUser?.auth_provider === "cognito" ? "/login" : PROTOTYPE_LOGIN_ROUTE;
     localStorage.removeItem(AUTH_STORAGE_KEY);
     setAuthSession(null);
     setShowProfilePage(false);
@@ -323,9 +323,9 @@ export default function App() {
               <div className="brand-sub">
                 {roleMeta
                   ? roleMeta.subtitle
-                  : routePath === "/cognito-login"
-                  ? "Internship Learning Portal · AWS Cognito Verification"
-                  : "Internship Learning Portal · Secure Portal Sign In"}
+                  : routePath === PROTOTYPE_LOGIN_ROUTE
+                  ? "Internship Learning Portal · Internal Prototype Access"
+                  : "Internship Learning Portal · Verified Portal Sign In"}
               </div>
             </div>
           </div>
@@ -376,26 +376,7 @@ export default function App() {
                   <SignOut size={16} /> Log Out
                 </button>
               </div>
-            ) : (
-              <div className="desktop-nav-controls">
-                <div className="mode-switch">
-                  <button
-                    type="button"
-                    className={`mode-btn ${routePath !== "/cognito-login" ? "active" : ""}`}
-                    onClick={() => navigateTo("/login")}
-                  >
-                    Prototype Login
-                  </button>
-                  <button
-                    type="button"
-                    className={`mode-btn ${routePath === "/cognito-login" ? "active" : ""}`}
-                    onClick={() => navigateTo("/cognito-login")}
-                  >
-                    <ShieldCheck size={16} /> Cognito Sign In
-                  </button>
-                </div>
-              </div>
-            )}
+            ) : null}
 
             <button
               type="button"
@@ -409,35 +390,37 @@ export default function App() {
               </span>
             </button>
 
-            <button
-              type="button"
-              className="mobile-menu-toggle"
-              aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
-              aria-expanded={mobileMenuOpen}
-              onClick={() => setMobileMenuOpen((prev) => !prev)}
-            >
-              <span className={`menu-toggle-icon ${mobileMenuOpen ? "open" : ""}`}>
-                {mobileMenuOpen ? <X size={18} /> : <List size={18} />}
-              </span>
-            </button>
+            {authUser && (
+              <button
+                type="button"
+                className="mobile-menu-toggle"
+                aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+                aria-expanded={mobileMenuOpen}
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+              >
+                <span className={`menu-toggle-icon ${mobileMenuOpen ? "open" : ""}`}>
+                  {mobileMenuOpen ? <X size={18} /> : <List size={18} />}
+                </span>
+              </button>
+            )}
           </div>
         </nav>
       </div>
 
-      <div className={`mobile-nav-panel ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
-        <div>
-          <div className="row-between" style={{ marginBottom: 24 }}>
-            <div className="title-2">{authUser ? roleMeta?.title || "Navigation" : "Portal Sign In"}</div>
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() => setMobileMenuOpen(false)}
-              aria-label="Close navigation menu"
-            >
-              <X size={16} /> Close
-            </button>
-          </div>
-          {authUser ? (
+      {authUser && (
+        <div className={`mobile-nav-panel ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
+          <div>
+            <div className="row-between" style={{ marginBottom: 24 }}>
+              <div className="title-2">{roleMeta?.title || "Navigation"}</div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close navigation menu"
+              >
+                <X size={16} /> Close
+              </button>
+            </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <button
                 type="button"
@@ -483,46 +466,18 @@ export default function App() {
                 <SignOut size={16} /> Log Out
               </button>
             </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <button
-                type="button"
-                className={`nav-item mobile-nav-item ${routePath !== "/cognito-login" ? "active" : ""}`}
-                style={{ animationDelay: "0ms" }}
-                onClick={() => {
-                  navigateTo("/login");
-                  setMobileMenuOpen(false);
-                }}
-              >
-                Prototype Login (/login)
-              </button>
-              <button
-                type="button"
-                className={`nav-item mobile-nav-item ${routePath === "/cognito-login" ? "active" : ""}`}
-                style={{ animationDelay: "60ms" }}
-                onClick={() => {
-                  navigateTo("/cognito-login");
-                  setMobileMenuOpen(false);
-                }}
-              >
-                <ShieldCheck size={18} /> Cognito Sign In (/cognito-login)
-              </button>
-            </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       <main id="main-content">
         {verifyingSession ? (
           <FloatingDotsLoader fullPage label="Verifying Portal Session..." />
         ) : !authUser ? (
-          routePath === "/cognito-login" ? (
-            <CognitoAuthPage
-              onLoginSuccess={handleLoginSuccess}
-              onOpenPrototypeLogin={() => navigateTo("/login")}
-            />
-          ) : (
+          routePath === PROTOTYPE_LOGIN_ROUTE ? (
             <LoginPage intendedPath={intendedPath} onLoginSuccess={handleLoginSuccess} />
+          ) : (
+            <CognitoAuthPage onLoginSuccess={handleLoginSuccess} />
           )
         ) : isCognitoPendingApproval ? (
           <div className="student-shell reveal-up">
@@ -580,7 +535,7 @@ export default function App() {
                 <Lock size={16} style={{ verticalAlign: "middle", marginRight: 8 }} />
                 {authUser.portal_access_status === "rejected"
                   ? "Your account request was declined by the Approval Reviewer. You can submit an updated access request below."
-                  : "Once the Reviewer logs into /login (Approvals Reviewer) and clicks Approve Portal Access under Approvals -> User Access, click Refresh Access Status above."}
+                  : "Once an Approval Reviewer approves your account under Approvals -> User Access, click Refresh Access Status above."}
               </div>
 
               {accessBanner && (
