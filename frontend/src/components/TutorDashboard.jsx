@@ -1348,8 +1348,13 @@ export default function TutorDashboard({
                   />
                 </div>
                 <div className="field">
-                  <label>Training Video (MP4) *</label>
-                  <input type="file" accept="video/mp4,video/*" onChange={handleVideoUpload} disabled={busy} />
+                  <label>Training Video (MP4 / WebM / MOV) *</label>
+                  <input
+                    type="file"
+                    accept="video/mp4,.mp4,.mov,.webm,.mkv,.m4v,video/*"
+                    onChange={handleVideoUpload}
+                    disabled={busy}
+                  />
                   {videoUploadState.status === "uploading" && (
                     <div className="alert alert-warning" style={{ marginTop: 8 }}>
                       {videoUploadState.message}

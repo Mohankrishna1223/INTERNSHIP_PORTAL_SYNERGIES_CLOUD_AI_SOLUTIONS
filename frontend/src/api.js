@@ -25,6 +25,23 @@ async function request(path, options = {}) {
   return data;
 }
 
+const MIME_BY_EXT = {
+  mp4: "video/mp4",
+  m4v: "video/x-m4v",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  pdf: "application/pdf",
+  zip: "application/zip",
+};
+
+function resolveFileContentType(file) {
+  if (file?.type) return file.type;
+  const ext = (file?.name || "").split(".").pop()?.toLowerCase();
+  return (ext && MIME_BY_EXT[ext]) || "application/octet-stream";
+}
+
 async function uploadWithPresignFallback({
   file,
   directPath,
@@ -48,20 +65,27 @@ async function uploadWithPresignFallback({
     }
   }
 
-  const contentType = file.type || "application/octet-stream";
+  const contentType = resolveFileContentType(file);
   const presign = await request(presignPath, {
     method: "POST",
     headers: { ...presignHeaders, "Content-Type": "application/json" },
     body: JSON.stringify({ ...presignBody, file_name: file.name, content_type: contentType }),
   });
 
-  const s3Res = await fetch(presign.upload_url, {
-    method: "PUT",
-    headers: { "Content-Type": contentType },
-    body: file,
-  });
+  let s3Res;
+  try {
+    s3Res = await fetch(presign.upload_url, {
+      method: "PUT",
+      headers: { "Content-Type": contentType },
+      body: file,
+    });
+  } catch {
+    throw new Error(
+      "Direct S3 upload blocked by network or bucket CORS preflight (check S3 CORS allows PUT from this origin)."
+    );
+  }
   if (!s3Res.ok) {
-    throw new Error(`Direct S3 upload failed (${s3Res.status}). Check S3 bucket CORS for PUT.`);
+    throw new Error(`Direct S3 upload failed (${s3Res.status}). Check S3 bucket CORS and IAM PutObject permissions.`);
   }
 
   return {
@@ -69,6 +93,7 @@ async function uploadWithPresignFallback({
     file_name: file.name,
     content_type: contentType,
     size_bytes: file.size,
+    delivery_url: presign.delivery_url || "",
   };
 }
 

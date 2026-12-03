@@ -36,12 +36,14 @@ def create_presigned_upload(
         else TutorPermission.EDIT_LESSON
     )
     require_course_permission(db, tutor["tutor_id"], payload.course_id, perm)
-    return storage.create_presigned_upload(
+    presigned = storage.create_presigned_upload(
         course_id=payload.course_id,
         category=payload.category,
         file_name=payload.file_name,
         content_type=payload.content_type,
     )
+    presigned["delivery_url"] = storage.get_delivery_url(presigned.get("s3_key"))
+    return presigned
 
 
 @router.post("/uploads/direct")
