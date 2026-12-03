@@ -247,7 +247,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 ? "Enter your email and the verification OTP code sent to your inbox."
                 : mode === "tutor_signin"
                 ? "Sign in with the Tutor email ID and password configured for you on the Approvals portal."
-                : "Sign in with your verified email and password to check portal access or open courses."}
+                : "Sign in with your verified Cognito email and password for Learner or Approval Reviewer access."}
             </p>
           </div>
 

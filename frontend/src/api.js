@@ -106,18 +106,7 @@ export function tutorHeaders(tutorId, extra = {}) {
 
 const AUTH_SESSION_STORAGE = "synergy_auth_session";
 
-let inMemoryAuthToken = "";
-
-export function setInMemoryAuthToken(token) {
-  inMemoryAuthToken = (token || "").trim();
-}
-
-export function getInMemoryAuthToken() {
-  return inMemoryAuthToken;
-}
-
 function getActiveAuthToken() {
-  if (inMemoryAuthToken) return inMemoryAuthToken;
   try {
     const raw = localStorage.getItem(AUTH_SESSION_STORAGE);
     if (!raw) return "";
@@ -151,13 +140,6 @@ export const portalApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
-    }),
-
-  exchangeApproverTicket: (ticket) =>
-    request("/api/auth/exchange-ticket", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ticket }),
     }),
 
   getAuthMe: (token) =>

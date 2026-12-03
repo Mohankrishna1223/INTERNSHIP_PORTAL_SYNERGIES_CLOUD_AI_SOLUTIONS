@@ -1,9 +1,6 @@
 """Role-based login and signed session token verification APIs."""
 
-import hashlib
 import hmac
-import secrets
-import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile, status
@@ -17,7 +14,6 @@ from app.services.permissions import (
     create_access_token,
     decode_access_token,
     normalize_mobile_number as _normalize_mobile_number,
-    require_approver_api_key_header,
     require_student_scope,
     resolve_user_permissions,
 )
@@ -125,21 +121,6 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(min_length=8)
 
 
-class ApproverTicketRequest(BaseModel):
-    """Server-to-server HR Dashboard request for a 60s single-use Approvals launch ticket."""
-
-    reviewer_name: str = ""
-    reviewer_email: str = ""
-    target_tab: str = ""  # Optional: "permissions" | "users" | "applications" | "publish"
-    embed: bool = False
-
-
-class ApproverTicketExchangeRequest(BaseModel):
-    """Browser payload to redeem a single-use HR SSO launch ticket once."""
-
-    ticket: str = Field(min_length=8)
-
-
 MAX_AVATAR_BYTES = 4 * 1024 * 1024
 ALLOWED_AVATAR_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 ALLOWED_AVATAR_TYPES = {
@@ -180,20 +161,9 @@ def _resolve_tutors(db: DatabaseService) -> List[Dict[str, Any]]:
 
 
 def _authenticate_user(db: DatabaseService, email: str, password: str) -> Optional[Dict[str, Any]]:
-    """Verify email and password against seeded reviewer, tutor, and student accounts."""
+    """Verify email and password against seeded tutor and student accounts (Approvals requires Cognito)."""
     settings = get_settings()
     normalized_email = email.strip().lower()
-
-    if normalized_email == settings.demo_reviewer_email.strip().lower():
-        if hmac.compare_digest(password, settings.demo_reviewer_password):
-            return {
-                "user_id": "reviewer-1",
-                "role": "approvals",
-                "name": settings.demo_reviewer_name,
-                "email": settings.demo_reviewer_email,
-                "specialty": "Curriculum & Admissions Approvals",
-            }
-        return None
 
     for tutor in _resolve_tutors(db):
         tutor_email = (tutor.get("email") or "").strip().lower()
@@ -257,87 +227,13 @@ def login(
     }
 
 
-@router.post("/approver-ticket")
-def create_approver_sso_ticket(
-    payload: ApproverTicketRequest | None = None,
-    _auth: str = Depends(require_approver_api_key_header),
-    db: DatabaseService = Depends(get_db),
-):
-    """Mint a single-use 60s launch ticket for an external HR platform (server-to-server only)."""
+def _is_cognito_approver(email: str, groups: List[str]) -> bool:
+    """Return True if the Cognito account belongs to the 'approvals' group or APPROVER_EMAILS."""
     settings = get_settings()
-    raw_ticket = f"hr_{secrets.token_urlsafe(32)}"
-    ticket_hash = hashlib.sha256(raw_ticket.encode("utf-8")).hexdigest()
-    ttl = int(settings.approver_ticket_ttl_seconds)
-    now_ts = int(time.time())
-    expires_at = now_ts + ttl
-
-    reviewer_name = ((payload.reviewer_name if payload else "") or "").strip() or settings.demo_reviewer_name
-    reviewer_email = ((payload.reviewer_email if payload else "") or "").strip() or settings.demo_reviewer_email
-    target_tab = ((payload.target_tab if payload else "") or "").strip()
-    embed = bool(payload.embed) if payload else False
-
-    db.put_approver_ticket(
-        {
-            "ticket_hash": ticket_hash,
-            "reviewer_name": reviewer_name,
-            "reviewer_email": reviewer_email,
-            "target_tab": target_tab,
-            "embed": embed,
-            "consumed": False,
-            "created_at": utc_now_iso(),
-            "expires_at": expires_at,
-        }
-    )
-
-    launch_url = f"/approvals?ticket={raw_ticket}"
-    if embed:
-        launch_url += "&embed=1"
-    if target_tab:
-        launch_url += f"&tab={target_tab}"
-
-    return {
-        "ticket": raw_ticket,
-        "launch_url": launch_url,
-        "expires_in": ttl,
-    }
-
-
-@router.post("/exchange-ticket")
-def exchange_approver_sso_ticket(
-    payload: ApproverTicketExchangeRequest,
-    db: DatabaseService = Depends(get_db),
-):
-    """Redeem a single-use launch ticket once for a short-lived Approvals session JWT."""
-    settings = get_settings()
-    ticket_hash = hashlib.sha256(payload.ticket.strip().encode("utf-8")).hexdigest()
-    consumed = db.consume_approver_ticket(ticket_hash, int(time.time()))
-    if not consumed:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Launch ticket is invalid, expired, or has already been used.",
-        )
-
-    session_ttl = int(settings.approver_session_ttl_seconds)
-    session_user = {
-        "user_id": "reviewer-hr-sso",
-        "role": "approvals",
-        "name": consumed.get("reviewer_name") or settings.demo_reviewer_name,
-        "email": consumed.get("reviewer_email") or settings.demo_reviewer_email,
-        "specialty": "HR Platform Integration",
-        "avatar_s3_key": "",
-        "avatar_url": "",
-        "auth_provider": "hr_sso",
-        "email_verified": True,
-        "portal_access_status": "approved",
-    }
-    token = create_access_token(session_user, ttl_seconds=session_ttl)
-    return {
-        "token": token,
-        "user": session_user,
-        "target_tab": consumed.get("target_tab", ""),
-        "embed": bool(consumed.get("embed", False)),
-        "expires_in": session_ttl,
-    }
+    normalized_groups = {grp.strip().lower() for grp in groups if isinstance(grp, str)}
+    if "approvals" in normalized_groups:
+        return True
+    return email.strip().lower() in settings.approver_emails_list
 
 
 @router.post("/cognito/signup", status_code=status.HTTP_201_CREATED)
@@ -442,9 +338,27 @@ def cognito_login(
     cognito: CognitoService = Depends(get_cognito),
     storage: StorageService = Depends(get_storage),
 ):
-    """Authenticate an email-verified user and check Reviewer portal approval status."""
+    """Authenticate an email-verified Cognito user and route Approvers or Students by role."""
     cognito_user = cognito.sign_in(payload.email, payload.password)
     normalized_email = cognito_user["email"]
+
+    if _is_cognito_approver(normalized_email, cognito_user.get("groups", [])):
+        session_user = {
+            "user_id": f"cognito-{cognito_user['sub']}",
+            "role": "approvals",
+            "name": cognito_user["name"],
+            "email": normalized_email,
+            "mobile_number": cognito_user.get("mobile_number", ""),
+            "specialty": "Curriculum & Admissions Approvals",
+            "avatar_s3_key": "",
+            "avatar_url": "",
+            "auth_provider": "cognito",
+            "email_verified": True,
+            "portal_access_status": "approved",
+        }
+        token = create_access_token(session_user)
+        return {"token": token, "user": session_user}
+
     now = utc_now_iso()
     existing = db.get_portal_user(normalized_email)
     portal_status = (existing or {}).get("portal_access_status", "pending")

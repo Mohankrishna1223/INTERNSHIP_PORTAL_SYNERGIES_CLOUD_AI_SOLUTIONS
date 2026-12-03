@@ -3,7 +3,8 @@
 import base64
 import hashlib
 import hmac
-from typing import Any, Dict
+import json
+from typing import Any, Dict, List
 
 import boto3
 from botocore import UNSIGNED
@@ -300,7 +301,8 @@ class CognitoService:
                 detail=f"Additional authentication challenge required: {auth_resp['ChallengeName']}",
             )
 
-        access_token = auth_resp.get("AuthenticationResult", {}).get("AccessToken")
+        auth_result = auth_resp.get("AuthenticationResult", {})
+        access_token = auth_result.get("AccessToken")
         if not access_token:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -324,11 +326,13 @@ class CognitoService:
                 },
             )
 
+        groups = _extract_cognito_groups(auth_result)
         return {
             "sub": attrs.get("sub", normalized_email),
             "email": (attrs.get("email") or normalized_email).strip().lower(),
             "name": attrs.get("name") or normalized_email.split("@")[0],
             "mobile_number": attrs.get("phone_number", ""),
+            "groups": groups,
             "email_verified": True,
         }
 
@@ -382,3 +386,30 @@ class CognitoService:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
         return {"changed": True}
+
+
+def _extract_cognito_groups(auth_result: Dict[str, Any]) -> List[str]:
+    """Extract normalized Cognito group names from verified IdToken/AccessToken payloads."""
+    seen: set[str] = set()
+    groups: List[str] = []
+    for token_key in ("IdToken", "AccessToken"):
+        raw_token = auth_result.get(token_key) or ""
+        parts = raw_token.split(".")
+        if len(parts) < 2:
+            continue
+        try:
+            segment = parts[1]
+            padded = segment + "=" * (-len(segment) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+        except Exception:
+            continue
+        raw_groups = claims.get("cognito:groups")
+        if not isinstance(raw_groups, list):
+            continue
+        for grp in raw_groups:
+            if isinstance(grp, str):
+                norm = grp.strip().lower()
+                if norm and norm not in seen:
+                    seen.add(norm)
+                    groups.append(norm)
+    return groups

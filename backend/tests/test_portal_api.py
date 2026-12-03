@@ -14,8 +14,7 @@ from app.dependencies import get_cognito, get_db, get_storage
 from app.main import app
 from app.services.db_service import utc_now_iso
 
-TEST_APPROVER_API_KEY = "test-approver-api-key"
-APPROVER_HEADERS = {"X-Approver-Api-Key": TEST_APPROVER_API_KEY}
+APPROVER_HEADERS: Dict[str, str] = {}
 
 
 class InMemoryDB:
@@ -354,7 +353,18 @@ class FakeCognito:
     """In-memory AWS Cognito double for testing signup, OTP confirmation, and sign-in."""
 
     def __init__(self):
-        self.users: Dict[str, Dict[str, Any]] = {}
+        self.users: Dict[str, Dict[str, Any]] = {
+            "approvals@synergiescloud.ai": {
+                "sub": "sub-approvals",
+                "email": "approvals@synergiescloud.ai",
+                "name": "Curriculum Lead Reviewer",
+                "mobile_number": "+919876543210",
+                "password": "Approver@Password123",
+                "confirmed": True,
+                "code": "123456",
+                "groups": ["approvals"],
+            }
+        }
 
     def sign_up(self, email: str, password: str, name: str, mobile_number: str = ""):
         norm = email.strip().lower()
@@ -412,6 +422,7 @@ class FakeCognito:
             "email": norm,
             "name": user["name"],
             "mobile_number": user.get("mobile_number", ""),
+            "groups": list(user.get("groups", [])),
             "email_verified": True,
         }
 
@@ -427,10 +438,8 @@ class FakeCognito:
 @pytest_asyncio.fixture()
 async def client():
     settings = get_settings()
-    prev_api_key = settings.approver_api_key
-    prev_synergy_api_key = settings.synergy_approver_api_key
-    settings.approver_api_key = TEST_APPROVER_API_KEY
-    settings.synergy_approver_api_key = ""
+    prev_approver_emails = settings.approver_emails
+    settings.approver_emails = ""
     db = InMemoryDB()
     storage = FakeStorage()
     cognito = FakeCognito()
@@ -440,10 +449,17 @@ async def client():
     transport = httpx.ASGITransport(app=app)
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as test_client:
+            approver_login = await test_client.post(
+                "/api/auth/cognito/login",
+                json={"email": "approvals@synergiescloud.ai", "password": "Approver@Password123"},
+            )
+            assert approver_login.status_code == 200
+            APPROVER_HEADERS.clear()
+            APPROVER_HEADERS["Authorization"] = f"Bearer {approver_login.json()['token']}"
             yield test_client, db
     finally:
-        settings.approver_api_key = prev_api_key
-        settings.synergy_approver_api_key = prev_synergy_api_key
+        APPROVER_HEADERS.clear()
+        settings.approver_emails = prev_approver_emails
         app.dependency_overrides.clear()
 
 
@@ -959,15 +975,23 @@ async def test_role_based_login_and_me(client):
     assert tutor_body["user"]["role"] == "tutor"
     assert tutor_body["user"]["user_id"] == "tutor-a"
 
-    # Reviewer login (approvals portal)
-    reviewer_res = await http.post(
+    # Temp demo reviewer credentials are rejected on /api/auth/login; reviewer must use Cognito
+    temp_reviewer_res = await http.post(
         "/api/auth/login",
         json={"email": "approvals@synergiescloud.ai", "password": "approver123"},
+    )
+    assert temp_reviewer_res.status_code == 401
+
+    # Reviewer login via Cognito unified sign-in (approvals portal)
+    reviewer_res = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "approvals@synergiescloud.ai", "password": "Approver@Password123"},
     )
     assert reviewer_res.status_code == 200
     reviewer_body = reviewer_res.json()
     assert reviewer_body["user"]["role"] == "approvals"
-    assert reviewer_body["user"]["user_id"] == "reviewer-1"
+    assert reviewer_body["user"]["auth_provider"] == "cognito"
+    assert reviewer_body["user"]["user_id"] == "cognito-sub-approvals"
 
     # /api/auth/me with valid bearer token
     me_res = await http.get(
@@ -1516,9 +1540,9 @@ def test_cognito_admin_client_stays_signed_after_public_client_init():
 
 
 @pytest.mark.asyncio
-async def test_single_approver_api_key_guards_all_reviewer_services(client):
-    """Verify server-only API key mints single-use HR SSO launch tickets without exposing key to browsers."""
-    http, _db = client
+async def test_cognito_approver_login_and_role_isolation(client):
+    """Verify Approval Reviewer access requires Cognito 'approvals' group or APPROVER_EMAILS."""
+    http, db = client
 
     for path in (
         "/api/reviewer/users",
@@ -1529,66 +1553,69 @@ async def test_single_approver_api_key_guards_all_reviewer_services(client):
         res = await http.get(path)
         assert res.status_code == 401
 
-    wrong_key = await http.get(
-        "/api/reviewer/permissions",
-        headers={"X-Approver-Api-Key": "wrong-key"},
-    )
-    assert wrong_key.status_code == 401
+    # Removed HR SSO ticket endpoint & static API key header no longer bypass Cognito auth
+    removed_ticket = await http.post("/api/auth/approver-ticket", headers={"X-Approver-Api-Key": "any-key"})
+    assert removed_ticket.status_code == 404
+    api_key_attempt = await http.get("/api/reviewer/permissions", headers={"X-Approver-Api-Key": "any-key"})
+    assert api_key_attempt.status_code == 401
 
-    # Query param key is NOT accepted cleanly
-    query_key = await http.get(f"/api/reviewer/permissions?api_key={TEST_APPROVER_API_KEY}")
-    assert query_key.status_code == 401
+    # Verified Cognito approver (via 'approvals' group) did not pollute student portal_users
+    assert db.get_portal_user("approvals@synergiescloud.ai") is None
 
-    # Server-to-server HR Dashboard mints a single-use launch ticket
-    bad_ticket_req = await http.post("/api/auth/approver-ticket", headers={"X-Approver-Api-Key": "wrong"})
-    assert bad_ticket_req.status_code == 401
-
-    mint_res = await http.post(
-        "/api/auth/approver-ticket",
-        headers=APPROVER_HEADERS,
+    # Regular student Cognito sign-in cannot access reviewer endpoints
+    await http.post(
+        "/api/auth/cognito/signup",
         json={
-            "reviewer_name": "HR Operations Lead",
-            "reviewer_email": "hr@synergiescloud.ai",
-            "target_tab": "permissions",
-            "embed": True,
+            "name": "Regular Learner",
+            "email": "regular.learner@synergiescloud.ai",
+            "mobile_number": "+919876543211",
+            "password": "StrongPassword!1",
         },
     )
-    assert mint_res.status_code == 200
-    mint_body = mint_res.json()
-    raw_ticket = mint_body["ticket"]
-    assert "/approvals?ticket=" in mint_body["launch_url"]
-    assert "&embed=1" in mint_body["launch_url"]
-
-    # Browser redeems ticket ONCE -> gets short-lived hr_sso JWT (and NO API key)
-    ex_res = await http.post("/api/auth/exchange-ticket", json={"ticket": raw_ticket})
-    assert ex_res.status_code == 200
-    ex_body = ex_res.json()
-    assert ex_body["user"]["role"] == "approvals"
-    assert ex_body["user"]["auth_provider"] == "hr_sso"
-    assert ex_body["target_tab"] == "permissions"
-    assert ex_body["embed"] is True
-    assert "api_key" not in ex_body
-
-    # Replaying the exact same ticket fails immediately with 401
-    replay_res = await http.post("/api/auth/exchange-ticket", json={"ticket": raw_ticket})
-    assert replay_res.status_code == 401
-
-    # Short-lived hr_sso Bearer token accesses all /api/reviewer/* services without credentials
-    sso_perms = await http.get(
-        "/api/reviewer/permissions",
-        headers={"Authorization": f"Bearer {ex_body['token']}"},
+    await http.post(
+        "/api/auth/cognito/confirm",
+        json={"email": "regular.learner@synergiescloud.ai", "code": "123456"},
     )
-    assert sso_perms.status_code == 200
+    student_login = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "regular.learner@synergiescloud.ai", "password": "StrongPassword!1"},
+    )
+    assert student_login.status_code == 200
+    assert student_login.json()["user"]["role"] == "student"
 
-    # Fallback to SYNERGY_APPROVER_API_KEY if APPROVER_API_KEY is unset
+    forbidden_res = await http.get(
+        "/api/reviewer/permissions",
+        headers={"Authorization": f"Bearer {student_login.json()['token']}"},
+    )
+    assert forbidden_res.status_code == 403
+
+    # Adding an email to APPROVER_EMAILS grants approvals role on Cognito sign-in even without group
+    await http.post(
+        "/api/auth/cognito/signup",
+        json={
+            "name": "Lead Approver",
+            "email": "lead.approver@synergiescloud.ai",
+            "mobile_number": "+919876543212",
+            "password": "StrongPassword!1",
+        },
+    )
+    await http.post(
+        "/api/auth/cognito/confirm",
+        json={"email": "lead.approver@synergiescloud.ai", "code": "123456"},
+    )
     settings = get_settings()
-    settings.approver_api_key = ""
-    settings.synergy_approver_api_key = TEST_APPROVER_API_KEY
-    fallback_res = await http.post("/api/auth/approver-ticket", headers=APPROVER_HEADERS)
-    assert fallback_res.status_code == 200
+    settings.approver_emails = "lead.approver@synergiescloud.ai"
+    allowlisted_login = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "lead.approver@synergiescloud.ai", "password": "StrongPassword!1"},
+    )
+    assert allowlisted_login.status_code == 200
+    assert allowlisted_login.json()["user"]["role"] == "approvals"
+    assert allowlisted_login.json()["user"]["auth_provider"] == "cognito"
 
-    # Fail closed with 503 if neither APPROVER_API_KEY nor SYNERGY_APPROVER_API_KEY is configured
-    settings.synergy_approver_api_key = ""
-    unconf_res = await http.post("/api/auth/approver-ticket", headers=APPROVER_HEADERS)
-    assert unconf_res.status_code == 503
+    allowed_perms = await http.get(
+        "/api/reviewer/permissions",
+        headers={"Authorization": f"Bearer {allowlisted_login.json()['token']}"},
+    )
+    assert allowed_perms.status_code == 200
 

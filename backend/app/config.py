@@ -48,18 +48,13 @@ class Settings(BaseSettings):
     auth_token_ttl_seconds: int = 86400
     demo_student_password: str = "student123"
     demo_tutor_password: str = "tutor123"
-    demo_reviewer_email: str = "approvals@synergiescloud.ai"
-    demo_reviewer_password: str = "approver123"
     demo_reviewer_name: str = "Curriculum Lead Reviewer"
-    approver_api_key: str = ""
-    synergy_approver_api_key: str = ""
-    approver_ticket_ttl_seconds: int = 60
-    approver_session_ttl_seconds: int = 1800
+    approver_emails: str = ""
 
     @property
-    def resolved_approver_api_key(self) -> str:
-        """Return whichever env var is set for server-to-server approver access."""
-        return (self.approver_api_key or self.synergy_approver_api_key or "").strip()
+    def approver_emails_list(self) -> List[str]:
+        """Parse comma-separated Cognito Approval Reviewer email allowlist."""
+        return [email.strip().lower() for email in self.approver_emails.split(",") if email.strip()]
 
     @property
     def cors_origins_list(self) -> List[str]:

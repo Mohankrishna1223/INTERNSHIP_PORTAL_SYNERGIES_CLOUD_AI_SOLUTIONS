@@ -96,60 +96,23 @@ def decode_access_token(token: str) -> Dict[str, Any]:
     return payload
 
 
-def require_approver_api_key_header(
-    x_approver_api_key: Optional[str] = Header(default=None, alias="X-Approver-Api-Key"),
-) -> str:
-    """Strictly verify X-Approver-Api-Key against env-configured approver API key (server-to-server)."""
-    settings = get_settings()
-    configured_key = settings.resolved_approver_api_key
-    if not configured_key:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Approver API key is not configured on the server.",
-        )
-    supplied_key = (x_approver_api_key or "").strip()
-    if not supplied_key or not hmac.compare_digest(supplied_key, configured_key):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing Approver API key (X-Approver-Api-Key).",
-        )
-    return "api_key"
-
-
 def require_approver_access(
-    x_approver_api_key: Optional[str] = Header(default=None, alias="X-Approver-Api-Key"),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> str:
-    """Allow access to all Approver services via server X-Approver-Api-Key header or approvals JWT."""
-    settings = get_settings()
-    configured_key = settings.resolved_approver_api_key
-    supplied_key = (x_approver_api_key or "").strip()
-    if supplied_key:
-        if not configured_key:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Approver API key is not configured on the server.",
-            )
-        if hmac.compare_digest(supplied_key, configured_key):
-            return "api_key"
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Approver API key.",
-        )
-
+    """Allow access to all Approver services only via a Cognito-authenticated approvals JWT."""
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
         claims = decode_access_token(token)
         if claims.get("role") == "approvals":
-            return claims.get("name", settings.demo_reviewer_name)
+            return claims.get("name", "Approval Reviewer")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Approver API key or Approval Reviewer role is required.",
+            detail="Approval Reviewer role is required.",
         )
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Missing Approver API key or session.",
+        detail="Missing Approval Reviewer authentication session.",
     )
 
 

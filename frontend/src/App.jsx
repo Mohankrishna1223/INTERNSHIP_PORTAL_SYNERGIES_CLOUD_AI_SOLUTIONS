@@ -4,7 +4,6 @@ import {
   CheckCircle,
   ClipboardText,
   GraduationCap,
-  Key,
   List,
   Lock,
   Moon,
@@ -14,10 +13,9 @@ import {
   UserCircle,
   X,
 } from "@phosphor-icons/react";
-import { portalApi, setInMemoryAuthToken } from "./api";
+import { portalApi } from "./api";
 import CognitoAuthPage from "./components/CognitoAuthPage";
 import { FloatingDotsLoader } from "./components/LoadingStates";
-import LoginPage from "./components/LoginPage";
 import { PortalFooter } from "./components/PortalDesignBlocks";
 import ProfileSettingsPage, { loadUserProfileState } from "./components/ProfileSettingsPage";
 import PublishApprovalPage from "./components/PublishApprovalPage";
@@ -32,8 +30,7 @@ const ROLE_ROUTES = {
   approvals: "/approvals",
 };
 
-const PROTOTYPE_LOGIN_ROUTE = "/prototype-login";
-const UNAUTH_ROUTES = ["/login", "/cognito-login", PROTOTYPE_LOGIN_ROUTE, "/approvals"];
+const UNAUTH_ROUTES = ["/login", "/cognito-login"];
 
 const ROLE_META = {
   student: {
@@ -89,9 +86,6 @@ export default function App() {
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [approvalsSsoError, setApprovalsSsoError] = useState("");
-  const [hrEmbedMode, setHrEmbedMode] = useState(false);
-  const [hrTargetTab, setHrTargetTab] = useState("");
 
   function navigateTo(nextPath, { replace = false } = {}) {
     const target = normalizePath(nextPath);
@@ -180,39 +174,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const ticket = (params.get("ticket") || "").trim();
-    const embedParam = params.get("embed") === "1" || params.get("embed") === "true";
-    const tabParam = (params.get("tab") || "").trim();
-    const currentPath = normalizePath(window.location.pathname);
-
-    if (currentPath === "/approvals" && ticket) {
-      setVerifyingSession(true);
-      setApprovalsSsoError("");
-      portalApi
-        .exchangeApproverTicket(ticket)
-        .then((res) => {
-          setInMemoryAuthToken(res.token);
-          setHrEmbedMode(Boolean(res.embed || embedParam));
-          setHrTargetTab(res.target_tab || tabParam || "");
-          setAuthSession({ token: res.token, user: res.user });
-          window.history.replaceState(null, "", "/approvals");
-          return refreshApprovalCount();
-        })
-        .catch((err) => {
-          setInMemoryAuthToken("");
-          setAuthSession(null);
-          window.history.replaceState(null, "", "/approvals");
-          setApprovalsSsoError(
-            err.message || "Launch ticket expired or already used. Re-open from your HR dashboard."
-          );
-        })
-        .finally(() => {
-          setVerifyingSession(false);
-        });
-      return;
-    }
-
     const stored = readStoredSession();
     if (!stored?.token) {
       setVerifyingSession(false);
@@ -265,12 +226,7 @@ export default function App() {
       token: loginResponse.token,
       user: loginResponse.user,
     };
-    if (nextSession.user?.auth_provider === "hr_sso") {
-      setInMemoryAuthToken(nextSession.token);
-    } else {
-      setInMemoryAuthToken("");
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession));
-    }
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession));
     setAuthSession(nextSession);
     setShowProfilePage(false);
     setIntendedPath("");
@@ -282,22 +238,13 @@ export default function App() {
   }
 
   function handleLogout() {
-    const returnPath =
-      authUser?.auth_provider === "hr_sso"
-        ? "/approvals"
-        : authUser?.auth_provider === "cognito"
-        ? "/login"
-        : PROTOTYPE_LOGIN_ROUTE;
     localStorage.removeItem(AUTH_STORAGE_KEY);
-    setInMemoryAuthToken("");
-    setHrEmbedMode(false);
-    setHrTargetTab("");
     setAuthSession(null);
     setShowProfilePage(false);
     setMobileMenuOpen(false);
     setPendingApprovalCount(0);
     setIntendedPath("");
-    navigateTo(returnPath, { replace: true });
+    navigateTo("/login", { replace: true });
   }
 
   function handleToggleTheme() {
@@ -371,38 +318,31 @@ export default function App() {
   const roleMeta = activeRole ? ROLE_META[activeRole] : null;
   const RoleIcon = roleMeta?.Icon || Shield;
 
-  const hideChrome = hrEmbedMode && activeRole === "approvals";
-
   return (
     <div>
       <a href="#main-content" className="skip-link">
         Skip to main content
       </a>
 
-      {!hideChrome && (
-        <div className="topbar-wrap">
-          <nav className="topbar" aria-label="Main navigation">
-            <div className="brand">
-              <div className="brand-logo-badge">
-                <img
-                  src="/logo.png"
-                  alt="Synergy Cloud AI Solutions logo"
-                  className="brand-logo-img"
-                />
-              </div>
-              <div>
-                <div className="brand-title">Synergy Cloud AI Solutions</div>
-                <div className="brand-sub">
-                  {roleMeta
-                    ? roleMeta.subtitle
-                    : routePath === "/approvals"
-                    ? "Internship Learning Portal · HR Platform SSO"
-                    : routePath === PROTOTYPE_LOGIN_ROUTE
-                    ? "Internship Learning Portal · Internal Prototype Access"
-                    : "Internship Learning Portal · Verified Portal Sign In"}
-                </div>
+      <div className="topbar-wrap">
+        <nav className="topbar" aria-label="Main navigation">
+          <div className="brand">
+            <div className="brand-logo-badge">
+              <img
+                src="/logo.png"
+                alt="Synergy Cloud AI Solutions logo"
+                className="brand-logo-img"
+              />
+            </div>
+            <div>
+              <div className="brand-title">Synergy Cloud AI Solutions</div>
+              <div className="brand-sub">
+                {roleMeta
+                  ? roleMeta.subtitle
+                  : "Internship Learning Portal · Verified Portal Sign In"}
               </div>
             </div>
+          </div>
 
           <div className="topbar-controls">
             {authUser ? (
@@ -487,7 +427,6 @@ export default function App() {
           </div>
         </nav>
       </div>
-      )}
 
       {authUser && (
         <div className={`mobile-nav-panel ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
@@ -563,41 +502,7 @@ export default function App() {
         {verifyingSession ? (
           <FloatingDotsLoader fullPage label="Verifying Portal Session..." />
         ) : !authUser ? (
-          routePath === "/approvals" ? (
-            <div className="student-shell reveal-up" style={{ maxWidth: 560, margin: "0 auto" }}>
-              <div className="card">
-                <div className="row-gap" style={{ marginBottom: 12 }}>
-                  <span className="badge badge-info">
-                    <Key size={14} /> Single-Use HR SSO Protected
-                  </span>
-                </div>
-                <h1 className="heading-5" style={{ marginBottom: 8 }}>
-                  Launch from your HR Dashboard
-                </h1>
-                <p className="body-6 muted" style={{ margin: "0 0 16px" }}>
-                  For security, static API keys are disabled in the browser. Open this Approvals &amp; Permission Manager directly from your HR Dashboard using a one-time launch ticket, or sign in as the Approval Reviewer.
-                </p>
-
-                {approvalsSsoError && (
-                  <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
-                    {approvalsSsoError}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => navigateTo(PROTOTYPE_LOGIN_ROUTE)}
-                >
-                  <Lock size={16} /> Open Reviewer Sign In
-                </button>
-              </div>
-            </div>
-          ) : routePath === PROTOTYPE_LOGIN_ROUTE ? (
-            <LoginPage intendedPath={intendedPath} onLoginSuccess={handleLoginSuccess} />
-          ) : (
-            <CognitoAuthPage onLoginSuccess={handleLoginSuccess} />
-          )
+          <CognitoAuthPage onLoginSuccess={handleLoginSuccess} />
         ) : isCognitoPendingApproval ? (
           <div className="student-shell reveal-up">
             <div className="card">
@@ -725,7 +630,6 @@ export default function App() {
         ) : activeRole === "approvals" ? (
           <PublishApprovalPage
             reviewerName={authUser.name || "Curriculum Lead Reviewer"}
-            initialTab={hrTargetTab}
             onRequestsChanged={(count) => setPendingApprovalCount(count)}
           />
         ) : activeRole === "tutor" ? (
@@ -741,7 +645,7 @@ export default function App() {
         )}
       </main>
 
-      {!hideChrome && <PortalFooter />}
+      <PortalFooter />
     </div>
   );
 }
