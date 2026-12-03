@@ -1156,10 +1156,21 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     )
     assert blocked_enroll.status_code == 403
 
+    # 4b. Pending user submits an explicit approval request note from waiting screen
+    req_res = await http.post(
+        "/api/auth/cognito/request-access",
+        headers={"Authorization": f"Bearer {login_body['token']}"},
+        json={"note": "Verified email and ready for internship access"},
+    )
+    assert req_res.status_code == 200
+    assert req_res.json()["user"]["portal_access_status"] == "pending"
+    assert req_res.json()["user"]["access_note"] == "Verified email and ready for internship access"
+
     # 5. Reviewer lists user access requests & approves access
     users_res = await http.get("/api/reviewer/users")
     assert users_res.status_code == 200
     assert users_res.json()["pending_count"] == 1
+    assert users_res.json()["users"][0]["access_note"] == "Verified email and ready for internship access"
 
     approve_res = await http.post(
         f"/api/reviewer/users/{user['user_id']}/approve",

@@ -103,6 +103,12 @@ class CognitoResendRequest(BaseModel):
     email: str = Field(min_length=3)
 
 
+class PortalAccessRequestNote(BaseModel):
+    """Optional note submitted by a Cognito user requesting Reviewer approval."""
+
+    note: str = ""
+
+
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -375,6 +381,59 @@ def cognito_login(
     }
     token = create_access_token(session_user)
     return {"token": token, "user": session_user}
+
+
+@router.post("/cognito/request-access")
+def request_cognito_portal_access(
+    payload: PortalAccessRequestNote | None = None,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    db: DatabaseService = Depends(get_db),
+):
+    """Create or update a pending Reviewer portal-access request for an authenticated Cognito user."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token.",
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    claims = decode_access_token(token)
+    if claims.get("auth_provider") != "cognito":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only Cognito user accounts require portal access approval.",
+        )
+
+    normalized_email = claims["email"].strip().lower()
+    now = utc_now_iso()
+    existing = db.get_portal_user(normalized_email) or db.get_portal_user_by_id(claims["user_id"])
+    current_status = (existing or {}).get("portal_access_status", "pending")
+    next_status = "approved" if current_status == "approved" else "pending"
+    note_text = payload.note.strip() if payload and payload.note else (existing or {}).get("access_note", "")
+    user_record = {
+        **(existing or {}),
+        "user_id": claims["user_id"],
+        "role": "student",
+        "name": claims["name"],
+        "email": normalized_email,
+        "mobile_number": (existing or {}).get("mobile_number") or claims.get("mobile_number", ""),
+        "specialty": claims.get("specialty", "Internship Learner"),
+        "auth_provider": "cognito",
+        "email_verified": bool((existing or {}).get("email_verified", claims.get("email_verified", True))),
+        "portal_access_status": next_status,
+        "access_note": note_text,
+        "access_requested_at": now,
+        "created_at": (existing or {}).get("created_at", now),
+        "updated_at": now,
+    }
+    db.put_portal_user(user_record)
+    return {
+        "user": user_record,
+        "message": (
+            "Your portal access is already approved!"
+            if next_status == "approved"
+            else "Approval request sent to the Approvals Reviewer queue."
+        ),
+    }
 
 
 @router.get("/me")

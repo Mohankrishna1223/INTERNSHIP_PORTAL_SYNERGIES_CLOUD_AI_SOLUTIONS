@@ -154,6 +154,16 @@ export const portalApi = {
       body: JSON.stringify({ email, password }),
     }),
 
+  requestPortalAccess: (token, note = "") =>
+    request("/api/auth/cognito/request-access", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ note }),
+    }),
+
   // Public / shared
   listTutors: () => request("/api/tutors"),
   listCourses: () => request("/api/courses"),

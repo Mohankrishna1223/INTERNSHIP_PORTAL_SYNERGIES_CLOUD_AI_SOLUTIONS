@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowSquareOut,
   ArrowsClockwise,
@@ -28,7 +28,8 @@ export default function PublishApprovalPage({
   reviewerName = "Curriculum Approver",
   onRequestsChanged,
 }) {
-  const [sectionTab, setSectionTab] = useState("applications"); // "users" | "applications" | "publish"
+  const [sectionTab, setSectionTab] = useState("users"); // "users" | "applications" | "publish"
+  const hasAutoFocusedRef = useRef(false);
   const [requests, setRequests] = useState([]);
   const [applications, setApplications] = useState([]);
   const [portalUsers, setPortalUsers] = useState([]);
@@ -59,6 +60,12 @@ export default function PublishApprovalPage({
       setAppPendingCount(aCount);
       setUserPendingCount(uCount);
       onRequestsChanged?.(pCount + aCount + uCount);
+      if (!hasAutoFocusedRef.current) {
+        hasAutoFocusedRef.current = true;
+        if (uCount > 0) setSectionTab("users");
+        else if (aCount > 0) setSectionTab("applications");
+        else if (pCount > 0) setSectionTab("publish");
+      }
     } catch (err) {
       setBanner({ type: "error", text: err.message || "Failed to load approval requests." });
     } finally {
@@ -221,10 +228,13 @@ export default function PublishApprovalPage({
       ? applications.filter((a) => a.status === "pending")
       : applications;
 
-  const visibleUsers =
+  const visibleUsers = (
     filterMode === "pending"
       ? portalUsers.filter((u) => (u.portal_access_status || "pending") === "pending")
-      : portalUsers;
+      : portalUsers
+  )
+    .slice()
+    .sort((a, b) => Number(Boolean(b.email_verified)) - Number(Boolean(a.email_verified)));
 
   return (
     <div className="student-shell reveal-up">
@@ -353,6 +363,12 @@ export default function PublishApprovalPage({
                       </div>
                     </div>
                   </div>
+
+                  {userItem.access_note && (
+                    <p className="body-6" style={{ margin: "0 0 12px" }}>
+                      <strong>Learner Note:</strong> {userItem.access_note}
+                    </p>
+                  )}
 
                   {userItem.reviewed_by && (
                     <p className="caption-2 muted" style={{ margin: "0 0 12px" }}>

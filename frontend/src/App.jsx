@@ -80,6 +80,9 @@ export default function App() {
   const [authSession, setAuthSession] = useState(() => readStoredSession());
   const [verifyingSession, setVerifyingSession] = useState(() => Boolean(readStoredSession()?.token));
   const [refreshingAccess, setRefreshingAccess] = useState(false);
+  const [sendingAccessRequest, setSendingAccessRequest] = useState(false);
+  const [accessRequestNote, setAccessRequestNote] = useState("");
+  const [accessBanner, setAccessBanner] = useState(null);
   const [showProfilePage, setShowProfilePage] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("synergy_theme") || "light");
   const [settingsVersion, setSettingsVersion] = useState(0);
@@ -112,15 +115,50 @@ export default function App() {
   async function handleRefreshAccessStatus() {
     if (!authSession?.token || refreshingAccess) return;
     setRefreshingAccess(true);
+    setAccessBanner(null);
     try {
       const res = await portalApi.getAuthMe(authSession.token);
       const nextSession = { token: authSession.token, user: res.user };
       localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession));
       setAuthSession(nextSession);
+      if (res.user?.portal_access_status !== "approved") {
+        setAccessBanner({
+          type: "warning",
+          text:
+            res.user?.portal_access_status === "rejected"
+              ? "Portal access status is still declined."
+              : "Still pending Reviewer approval on Approvals -> User Access.",
+        });
+      }
     } catch {
       handleLogout();
     } finally {
       setRefreshingAccess(false);
+    }
+  }
+
+  async function handleSendAccessRequest(e) {
+    e.preventDefault();
+    if (!authSession?.token || sendingAccessRequest) return;
+    setSendingAccessRequest(true);
+    setAccessBanner(null);
+    try {
+      const res = await portalApi.requestPortalAccess(authSession.token, accessRequestNote);
+      const updatedUser = {
+        ...authSession.user,
+        portal_access_status: res.user?.portal_access_status || authSession.user.portal_access_status,
+      };
+      const nextSession = { token: authSession.token, user: updatedUser };
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession));
+      setAuthSession(nextSession);
+      setAccessBanner({
+        type: "success",
+        text: res.message || "Approval request sent to the Approvals Reviewer queue.",
+      });
+    } catch (err) {
+      setAccessBanner({ type: "error", text: err.message || "Failed to send approval request." });
+    } finally {
+      setSendingAccessRequest(false);
     }
   }
 
@@ -537,12 +575,48 @@ export default function App() {
                 className={`alert ${
                   authUser.portal_access_status === "rejected" ? "alert-error" : "alert-warning"
                 }`}
+                style={{ marginBottom: 16 }}
               >
                 <Lock size={16} style={{ verticalAlign: "middle", marginRight: 8 }} />
                 {authUser.portal_access_status === "rejected"
-                  ? "Your account request was declined by the Approval Reviewer. Contact support or an administrator."
-                  : "Once the Reviewer approves your registration under User Access on the Approvals portal, click Refresh Access Status above."}
+                  ? "Your account request was declined by the Approval Reviewer. You can submit an updated access request below."
+                  : "Once the Reviewer logs into /login (Approvals Reviewer) and clicks Approve Portal Access under Approvals -> User Access, click Refresh Access Status above."}
               </div>
+
+              {accessBanner && (
+                <div
+                  className={`alert alert-${
+                    accessBanner.type === "error"
+                      ? "error"
+                      : accessBanner.type === "warning"
+                      ? "warning"
+                      : "success"
+                  }`}
+                  style={{ marginBottom: 16 }}
+                >
+                  {accessBanner.text}
+                </div>
+              )}
+
+              <form onSubmit={handleSendAccessRequest}>
+                <div className="field">
+                  <label htmlFor="portal-access-note">Message for Approval Reviewer (Optional)</label>
+                  <input
+                    id="portal-access-note"
+                    className="input"
+                    placeholder="e.g. Verified email, requesting internship portal access"
+                    value={accessRequestNote}
+                    onChange={(e) => setAccessRequestNote(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={sendingAccessRequest}
+                >
+                  {sendingAccessRequest ? "Sending Request..." : "Send Approval Request"}
+                </button>
+              </form>
             </div>
           </div>
         ) : showProfilePage && (activeRole === "student" || activeRole === "tutor") ? (
