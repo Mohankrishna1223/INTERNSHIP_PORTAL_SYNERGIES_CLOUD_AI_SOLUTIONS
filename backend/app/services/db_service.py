@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
 from app.config import get_settings
 from app.services.aws_clients import get_dynamodb_resource
@@ -395,7 +396,7 @@ class DatabaseService:
         items = [
             _from_dynamo(item)
             for item in resp.get("Items", [])
-            if item.get("record_type") != "portal_user"
+            if item.get("record_type") not in ("portal_user", "approver_ticket")
         ]
         return sorted(items, key=lambda a: a.get("created_at", ""), reverse=True)
 
@@ -404,7 +405,7 @@ class DatabaseService:
         items = [
             _from_dynamo(item)
             for item in resp.get("Items", [])
-            if item.get("record_type") != "portal_user"
+            if item.get("record_type") not in ("portal_user", "approver_ticket")
         ]
         return sorted(items, key=lambda a: a.get("created_at", ""), reverse=True)
 
@@ -451,3 +452,40 @@ class DatabaseService:
             if item.get("record_type") == "portal_user"
         ]
         return sorted(items, key=lambda u: u.get("created_at", ""), reverse=True)
+
+    # ------------------------------------------------------------------
+    # Single-Use HR SSO Launch Tickets
+    # ------------------------------------------------------------------
+    def put_approver_ticket(self, ticket_item: Dict[str, Any]) -> Dict[str, Any]:
+        ticket_hash = ticket_item["ticket_hash"]
+        record = {
+            **ticket_item,
+            "application_id": f"approver-ticket::{ticket_hash}",
+            "student_id": f"ticket-{ticket_hash[:12]}",
+            "record_type": "approver_ticket",
+        }
+        self._table("internship_applications").put_item(Item=_to_dynamo(record))
+        return record
+
+    def consume_approver_ticket(self, ticket_hash: str, now_ts: int) -> Optional[Dict[str, Any]]:
+        key = f"approver-ticket::{ticket_hash}"
+        try:
+            resp = self._table("internship_applications").update_item(
+                Key={"application_id": key},
+                UpdateExpression="SET consumed = :true, consumed_at = :now",
+                ConditionExpression="attribute_exists(application_id) AND consumed = :false AND expires_at > :now",
+                ExpressionAttributeValues={
+                    ":true": True,
+                    ":false": False,
+                    ":now": int(now_ts),
+                },
+                ReturnValues="ALL_NEW",
+            )
+            item = resp.get("Attributes")
+            if not item or item.get("record_type") != "approver_ticket":
+                return None
+            return _from_dynamo(item)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return None
+            raise

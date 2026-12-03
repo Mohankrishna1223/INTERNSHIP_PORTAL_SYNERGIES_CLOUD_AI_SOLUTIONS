@@ -9,9 +9,13 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from app.config import get_settings
 from app.dependencies import get_cognito, get_db, get_storage
 from app.main import app
 from app.services.db_service import utc_now_iso
+
+TEST_APPROVER_API_KEY = "test-approver-api-key"
+APPROVER_HEADERS = {"X-Approver-Api-Key": TEST_APPROVER_API_KEY}
 
 
 class InMemoryDB:
@@ -293,6 +297,21 @@ class InMemoryDB:
     def list_portal_users(self):
         return deepcopy(list(getattr(self, "portal_users", {}).values()))
 
+    def put_approver_ticket(self, ticket_item: Dict[str, Any]):
+        if not hasattr(self, "approver_tickets"):
+            self.approver_tickets = {}
+        self.approver_tickets[ticket_item["ticket_hash"]] = deepcopy(ticket_item)
+        return deepcopy(ticket_item)
+
+    def consume_approver_ticket(self, ticket_hash: str, now_ts: int):
+        tickets = getattr(self, "approver_tickets", {})
+        rec = tickets.get(ticket_hash)
+        if not rec or rec.get("consumed") or int(rec.get("expires_at", 0)) <= int(now_ts):
+            return None
+        rec["consumed"] = True
+        rec["consumed_at"] = int(now_ts)
+        return deepcopy(rec)
+
 
 class FakeStorage:
     """In-memory S3/CloudFront double for isolated testing."""
@@ -407,6 +426,9 @@ class FakeCognito:
 
 @pytest_asyncio.fixture()
 async def client():
+    settings = get_settings()
+    prev_api_key = settings.approver_api_key
+    settings.approver_api_key = TEST_APPROVER_API_KEY
     db = InMemoryDB()
     storage = FakeStorage()
     cognito = FakeCognito()
@@ -414,9 +436,12 @@ async def client():
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_cognito] = lambda: cognito
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as test_client:
-        yield test_client, db
-    app.dependency_overrides.clear()
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as test_client:
+            yield test_client, db
+    finally:
+        settings.approver_api_key = prev_api_key
+        app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio
@@ -543,10 +568,12 @@ async def test_publishing_lifecycle_versioning_and_unlocking(client):
     )
     assert locked_while_pending.status_code == 403
 
-    app_queue = (await test_client.get("/api/reviewer/applications")).json()
+    app_queue = (await test_client.get("/api/reviewer/applications", headers=APPROVER_HEADERS)).json()
     assert app_queue["pending_count"] == 1
     app_approve = await test_client.post(
-        f"/api/reviewer/applications/{app_id}/approve", json={}
+        f"/api/reviewer/applications/{app_id}/approve",
+        headers=APPROVER_HEADERS,
+        json={},
     )
     assert app_approve.status_code == 200
     assert app_approve.json()["application"]["status"] == "approved"
@@ -598,13 +625,14 @@ async def test_publishing_lifecycle_versioning_and_unlocking(client):
     assert locked_pub.status_code == 403
 
     # Reviewer sees pending request on approval page
-    req_list = (await test_client.get("/api/reviewer/publishing/requests")).json()
+    req_list = (await test_client.get("/api/reviewer/publishing/requests", headers=APPROVER_HEADERS)).json()
     assert req_list["pending_count"] == 1
     assert req_list["requests"][0]["lesson_id"] == lesson1["lesson_id"]
 
     # Reviewer suggests an edit -> returns lesson to Draft and keeps Publish locked
     suggest_res = await test_client.post(
         f"/api/reviewer/publishing/lessons/{lesson1['lesson_id']}/suggest-edit",
+        headers=APPROVER_HEADERS,
         json={"suggestion": "Add 2 more prompt examples."},
     )
     assert suggest_res.status_code == 200
@@ -625,6 +653,7 @@ async def test_publishing_lifecycle_versioning_and_unlocking(client):
     )
     approve_res = await test_client.post(
         f"/api/reviewer/publishing/lessons/{lesson1['lesson_id']}/approve",
+        headers=APPROVER_HEADERS,
         json={"note": "Looks great!"},
     )
     assert approve_res.status_code == 200
@@ -675,7 +704,9 @@ async def test_publishing_lifecycle_versioning_and_unlocking(client):
         f"/api/tutor/publishing/lessons/{l2['lesson_id']}/ready", headers=headers_a
     )
     await test_client.post(
-        f"/api/reviewer/publishing/lessons/{l2['lesson_id']}/approve", json={}
+        f"/api/reviewer/publishing/lessons/{l2['lesson_id']}/approve",
+        headers=APPROVER_HEADERS,
+        json={},
     )
     pub2 = await test_client.post(
         f"/api/tutor/publishing/lessons/{l2['lesson_id']}/publish", headers=headers_a
@@ -858,6 +889,7 @@ async def test_auto_schedule_weeks_days_and_no_video_duration_required(client):
     )
     await test_client.post(
         f"/api/reviewer/publishing/lessons/{lesson['lesson_id']}/approve",
+        headers=APPROVER_HEADERS,
         json={},
     )
     pub_res = await test_client.post(
@@ -1021,7 +1053,7 @@ async def test_user_submission_history_and_week_day_metadata(client):
     ).json()["assignment"]
 
     await http.post(f"/api/tutor/publishing/lessons/{lesson['lesson_id']}/ready", headers=headers_a)
-    await http.post(f"/api/reviewer/publishing/lessons/{lesson['lesson_id']}/approve", json={})
+    await http.post(f"/api/reviewer/publishing/lessons/{lesson['lesson_id']}/approve", headers=APPROVER_HEADERS, json={})
     await http.post(f"/api/tutor/publishing/lessons/{lesson['lesson_id']}/publish", headers=headers_a)
 
     # First submission carries week/day numbers and titles
@@ -1227,14 +1259,14 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     assert req_res.json()["user"]["access_note"] == "Verified email and ready for internship access"
 
     # 5. Reviewer lists user access requests & approves access
-    users_res = await http.get("/api/reviewer/users")
+    users_res = await http.get("/api/reviewer/users", headers=APPROVER_HEADERS)
     assert users_res.status_code == 200
     assert users_res.json()["pending_count"] == 1
     assert users_res.json()["users"][0]["access_note"] == "Verified email and ready for internship access"
 
     approve_res = await http.post(
         f"/api/reviewer/users/{user['user_id']}/approve",
-        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        headers={**APPROVER_HEADERS, "X-Reviewer-Name": "Curriculum Lead Reviewer"},
         json={},
     )
     assert approve_res.status_code == 200
@@ -1347,7 +1379,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     assert del_avatar.json()["avatar_url"] == ""
 
     # 9. Permission Manager dashboard: inspect scopes, restrict user scope, block/unblock user, update tutor scope
-    perm_dash = await http.get("/api/reviewer/permissions")
+    perm_dash = await http.get("/api/reviewer/permissions", headers=APPROVER_HEADERS)
     assert perm_dash.status_code == 200
     dash_body = perm_dash.json()
     assert len(dash_body["users"]) == 1
@@ -1358,7 +1390,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     # Disable submit_assignments scope for Neha
     upd_user_perms = await http.put(
         f"/api/reviewer/users/{user['user_id']}/permissions",
-        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        headers={**APPROVER_HEADERS, "X-Reviewer-Name": "Curriculum Lead Reviewer"},
         json={"permissions": ["browse_catalog", "apply_internship", "access_lessons"]},
     )
     assert upd_user_perms.status_code == 200
@@ -1375,7 +1407,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     # Block user -> blocks login and student endpoints immediately
     block_res = await http.post(
         f"/api/reviewer/users/{user['user_id']}/block",
-        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        headers={**APPROVER_HEADERS, "X-Reviewer-Name": "Curriculum Lead Reviewer"},
         json={"reason": "Suspicious activity"},
     )
     assert block_res.status_code == 200
@@ -1398,7 +1430,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     # Unblock user -> restores portal access cleanly
     unblock_res = await http.post(
         f"/api/reviewer/users/{user['user_id']}/unblock",
-        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        headers={**APPROVER_HEADERS, "X-Reviewer-Name": "Curriculum Lead Reviewer"},
         json={},
     )
     assert unblock_res.status_code == 200
@@ -1407,6 +1439,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     # Update tutor course permissions & deactivate tutor
     tutor_perm_res = await http.put(
         "/api/reviewer/tutors/tutor-b/permissions",
+        headers=APPROVER_HEADERS,
         json={
             "active": True,
             "course_id": "course-genai",
@@ -1420,7 +1453,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     # 10. Reviewer registers a new Tutor configured in Cognito & Tutor signs in via Tutor Login
     reg_tutor = await http.post(
         "/api/reviewer/tutors",
-        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        headers={**APPROVER_HEADERS, "X-Reviewer-Name": "Curriculum Lead Reviewer"},
         json={
             "name": "Dr. Kavya Rao",
             "email": "kavya.tutor@synergiescloud.ai",
@@ -1455,6 +1488,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     # Blocking that tutor blocks future Tutor Login attempts
     block_tutor = await http.put(
         f"/api/reviewer/tutors/{new_tutor['tutor_id']}/permissions",
+        headers=APPROVER_HEADERS,
         json={"active": False},
     )
     assert block_tutor.status_code == 200
@@ -1476,4 +1510,76 @@ def test_cognito_admin_client_stays_signed_after_public_client_init():
     assert public_client is not admin_client
     assert public_client._client_config.signature_version == UNSIGNED
     assert admin_client._client_config.signature_version != UNSIGNED
+
+
+@pytest.mark.asyncio
+async def test_single_approver_api_key_guards_all_reviewer_services(client):
+    """Verify server-only API key mints single-use HR SSO launch tickets without exposing key to browsers."""
+    http, _db = client
+
+    for path in (
+        "/api/reviewer/users",
+        "/api/reviewer/permissions",
+        "/api/reviewer/applications",
+        "/api/reviewer/publishing/requests",
+    ):
+        res = await http.get(path)
+        assert res.status_code == 401
+
+    wrong_key = await http.get(
+        "/api/reviewer/permissions",
+        headers={"X-Approver-Api-Key": "wrong-key"},
+    )
+    assert wrong_key.status_code == 401
+
+    # Query param key is NOT accepted cleanly
+    query_key = await http.get(f"/api/reviewer/permissions?api_key={TEST_APPROVER_API_KEY}")
+    assert query_key.status_code == 401
+
+    # Server-to-server HR Dashboard mints a single-use launch ticket
+    bad_ticket_req = await http.post("/api/auth/approver-ticket", headers={"X-Approver-Api-Key": "wrong"})
+    assert bad_ticket_req.status_code == 401
+
+    mint_res = await http.post(
+        "/api/auth/approver-ticket",
+        headers=APPROVER_HEADERS,
+        json={
+            "reviewer_name": "HR Operations Lead",
+            "reviewer_email": "hr@synergiescloud.ai",
+            "target_tab": "permissions",
+            "embed": True,
+        },
+    )
+    assert mint_res.status_code == 200
+    mint_body = mint_res.json()
+    raw_ticket = mint_body["ticket"]
+    assert "/approvals?ticket=" in mint_body["launch_url"]
+    assert "&embed=1" in mint_body["launch_url"]
+
+    # Browser redeems ticket ONCE -> gets short-lived hr_sso JWT (and NO API key)
+    ex_res = await http.post("/api/auth/exchange-ticket", json={"ticket": raw_ticket})
+    assert ex_res.status_code == 200
+    ex_body = ex_res.json()
+    assert ex_body["user"]["role"] == "approvals"
+    assert ex_body["user"]["auth_provider"] == "hr_sso"
+    assert ex_body["target_tab"] == "permissions"
+    assert ex_body["embed"] is True
+    assert "api_key" not in ex_body
+
+    # Replaying the exact same ticket fails immediately with 401
+    replay_res = await http.post("/api/auth/exchange-ticket", json={"ticket": raw_ticket})
+    assert replay_res.status_code == 401
+
+    # Short-lived hr_sso Bearer token accesses all /api/reviewer/* services without credentials
+    sso_perms = await http.get(
+        "/api/reviewer/permissions",
+        headers={"Authorization": f"Bearer {ex_body['token']}"},
+    )
+    assert sso_perms.status_code == 200
+
+    # Fail closed with 503 if server APPROVER_API_KEY is unconfigured
+    settings = get_settings()
+    settings.approver_api_key = ""
+    unconf_res = await http.post("/api/auth/approver-ticket", headers=APPROVER_HEADERS)
+    assert unconf_res.status_code == 503
 

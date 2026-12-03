@@ -104,6 +104,38 @@ export function tutorHeaders(tutorId, extra = {}) {
   };
 }
 
+const AUTH_SESSION_STORAGE = "synergy_auth_session";
+
+let inMemoryAuthToken = "";
+
+export function setInMemoryAuthToken(token) {
+  inMemoryAuthToken = (token || "").trim();
+}
+
+export function getInMemoryAuthToken() {
+  return inMemoryAuthToken;
+}
+
+function getActiveAuthToken() {
+  if (inMemoryAuthToken) return inMemoryAuthToken;
+  try {
+    const raw = localStorage.getItem(AUTH_SESSION_STORAGE);
+    if (!raw) return "";
+    return JSON.parse(raw)?.token || "";
+  } catch {
+    return "";
+  }
+}
+
+export function reviewerHeaders(extra = {}) {
+  const headers = { ...extra };
+  const token = getActiveAuthToken();
+  if (token && !headers.Authorization) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 export function studentHeaders(student, extra = {}) {
   return {
     "X-Student-Id": student.student_id,
@@ -119,6 +151,13 @@ export const portalApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
+    }),
+
+  exchangeApproverTicket: (ticket) =>
+    request("/api/auth/exchange-ticket", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket }),
     }),
 
   getAuthMe: (token) =>
@@ -324,118 +363,122 @@ export const portalApi = {
       headers: tutorHeaders(tutorId),
     }),
 
-  listPublishRequests: () => request("/api/reviewer/publishing/requests"),
+  listPublishRequests: () =>
+    request("/api/reviewer/publishing/requests", { headers: reviewerHeaders() }),
 
   approveLessonPublish: (lessonId, reviewerName = "Curriculum Approver", note = "") =>
     request(`/api/reviewer/publishing/lessons/${lessonId}/approve`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ note }),
     }),
 
   suggestLessonEdit: (lessonId, suggestion, reviewerName = "Curriculum Approver") =>
     request(`/api/reviewer/publishing/lessons/${lessonId}/suggest-edit`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ suggestion }),
     }),
 
-  listApplicationRequests: () => request("/api/reviewer/applications"),
+  listApplicationRequests: () =>
+    request("/api/reviewer/applications", { headers: reviewerHeaders() }),
 
   approveStudentApplication: (applicationId, reviewerName = "Curriculum Approver", note = "") =>
     request(`/api/reviewer/applications/${applicationId}/approve`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ note }),
     }),
 
   rejectStudentApplication: (applicationId, reviewerName = "Curriculum Approver", note = "") =>
     request(`/api/reviewer/applications/${applicationId}/reject`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ note }),
     }),
 
-  listUserAccessRequests: () => request("/api/reviewer/users"),
+  listUserAccessRequests: () =>
+    request("/api/reviewer/users", { headers: reviewerHeaders() }),
 
   approveUserAccess: (userId, reviewerName = "Curriculum Approver", note = "") =>
     request(`/api/reviewer/users/${userId}/approve`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ note }),
     }),
 
   rejectUserAccess: (userId, reviewerName = "Curriculum Approver", note = "") =>
     request(`/api/reviewer/users/${userId}/reject`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ note }),
     }),
 
-  getPermissionManager: () => request("/api/reviewer/permissions"),
+  getPermissionManager: () =>
+    request("/api/reviewer/permissions", { headers: reviewerHeaders() }),
 
   updateUserPermissions: (userId, permissions, reviewerName = "Curriculum Approver") =>
     request(`/api/reviewer/users/${userId}/permissions`, {
       method: "PUT",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ permissions }),
     }),
 
   blockUserAccess: (userId, reason = "", reviewerName = "Curriculum Approver") =>
     request(`/api/reviewer/users/${userId}/block`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ reason }),
     }),
 
   unblockUserAccess: (userId, reviewerName = "Curriculum Approver", note = "") =>
     request(`/api/reviewer/users/${userId}/unblock`, {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify({ note }),
     }),
 
   updateTutorPermissions: (tutorId, payload) =>
     request(`/api/reviewer/tutors/${tutorId}/permissions`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: reviewerHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     }),
 
   registerTutor: (payload, reviewerName = "Curriculum Approver") =>
     request("/api/reviewer/tutors", {
       method: "POST",
-      headers: {
+      headers: reviewerHeaders({
         "Content-Type": "application/json",
         "X-Reviewer-Name": reviewerName,
-      },
+      }),
       body: JSON.stringify(payload),
     }),
 

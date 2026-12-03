@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     demo_reviewer_email: str = "approvals@synergiescloud.ai"
     demo_reviewer_password: str = "approver123"
     demo_reviewer_name: str = "Curriculum Lead Reviewer"
+    approver_api_key: str = ""
+    approver_ticket_ttl_seconds: int = 60
+    approver_session_ttl_seconds: int = 1800
 
     @property
     def cors_origins_list(self) -> List[str]:

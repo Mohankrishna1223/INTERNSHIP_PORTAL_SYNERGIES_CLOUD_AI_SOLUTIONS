@@ -37,9 +37,13 @@ const APPROVAL_BADGES = {
 
 export default function PublishApprovalPage({
   reviewerName = "Curriculum Approver",
+  initialTab = "",
   onRequestsChanged,
 }) {
-  const [sectionTab, setSectionTab] = useState("users"); // "users" | "applications" | "publish" | "permissions"
+  const validTabs = ["users", "applications", "publish", "permissions"];
+  const [sectionTab, setSectionTab] = useState(
+    validTabs.includes(initialTab) ? initialTab : "users"
+  ); // "users" | "applications" | "publish" | "permissions"
   const hasAutoFocusedRef = useRef(false);
   const [requests, setRequests] = useState([]);
   const [applications, setApplications] = useState([]);
@@ -128,7 +132,8 @@ export default function PublishApprovalPage({
       onRequestsChanged?.(pCount + aCount + uCount);
       if (!hasAutoFocusedRef.current) {
         hasAutoFocusedRef.current = true;
-        if (uCount > 0) setSectionTab("users");
+        if (validTabs.includes(initialTab)) setSectionTab(initialTab);
+        else if (uCount > 0) setSectionTab("users");
         else if (aCount > 0) setSectionTab("applications");
         else if (pCount > 0) setSectionTab("publish");
       }

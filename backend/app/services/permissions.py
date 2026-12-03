@@ -1,12 +1,156 @@
-"""Course-level tutor permissions, user scope checks, and identity dependencies."""
+"""Course-level tutor permissions, user scope checks, token helpers, and identity dependencies."""
 
+import base64
+import hashlib
+import hmac
+import json
 import re
+import time
 from typing import Any, Dict, List, Optional
 from fastapi import Depends, Header, HTTPException, status
 
+from app.config import get_settings
 from app.dependencies import get_db
 from app.models.schemas import TutorPermission
 from app.services.db_service import DatabaseService
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(f"{data}{padding}")
+
+
+def create_access_token(user: Dict[str, Any], ttl_seconds: Optional[int] = None) -> str:
+    """Create a signed HMAC-SHA256 bearer token for the authenticated user."""
+    settings = get_settings()
+    ttl = int(ttl_seconds if ttl_seconds is not None else settings.auth_token_ttl_seconds)
+    payload = {
+        "user_id": user["user_id"],
+        "role": user["role"],
+        "name": user["name"],
+        "email": user["email"],
+        "mobile_number": user.get("mobile_number", ""),
+        "specialty": user.get("specialty", ""),
+        "avatar_s3_key": user.get("avatar_s3_key", ""),
+        "auth_provider": user.get("auth_provider", "prototype"),
+        "email_verified": bool(user.get("email_verified", True)),
+        "portal_access_status": user.get("portal_access_status", "approved"),
+        "exp": int(time.time()) + ttl,
+    }
+    encoded_payload = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signature = hmac.new(
+        settings.auth_secret_key.encode("utf-8"),
+        encoded_payload.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"{encoded_payload}.{_b64url_encode(signature)}"
+
+
+def decode_access_token(token: str) -> Dict[str, Any]:
+    """Verify HMAC signature and expiration, returning user claims."""
+    settings = get_settings()
+    try:
+        encoded_payload, encoded_sig = token.split(".", 1)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid session token format.",
+        ) from exc
+
+    expected_sig = hmac.new(
+        settings.auth_secret_key.encode("utf-8"),
+        encoded_payload.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    try:
+        provided_sig = _b64url_decode(encoded_sig)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed session signature.",
+        ) from exc
+
+    if not hmac.compare_digest(expected_sig, provided_sig):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or tampered session token.",
+        )
+
+    try:
+        payload = json.loads(_b64url_decode(encoded_payload).decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Corrupted session payload.",
+        ) from exc
+
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please sign in again.",
+        )
+    return payload
+
+
+def require_approver_api_key_header(
+    x_approver_api_key: Optional[str] = Header(default=None, alias="X-Approver-Api-Key"),
+) -> str:
+    """Strictly verify X-Approver-Api-Key against env-configured APPROVER_API_KEY (server-to-server)."""
+    settings = get_settings()
+    configured_key = (settings.approver_api_key or "").strip()
+    if not configured_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Approver API key is not configured on the server.",
+        )
+    supplied_key = (x_approver_api_key or "").strip()
+    if not supplied_key or not hmac.compare_digest(supplied_key, configured_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing Approver API key (X-Approver-Api-Key).",
+        )
+    return "api_key"
+
+
+def require_approver_access(
+    x_approver_api_key: Optional[str] = Header(default=None, alias="X-Approver-Api-Key"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> str:
+    """Allow access to all Approver services via server X-Approver-Api-Key header or approvals JWT."""
+    settings = get_settings()
+    configured_key = (settings.approver_api_key or "").strip()
+    supplied_key = (x_approver_api_key or "").strip()
+    if supplied_key:
+        if not configured_key:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Approver API key is not configured on the server.",
+            )
+        if hmac.compare_digest(supplied_key, configured_key):
+            return "api_key"
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Approver API key.",
+        )
+
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        claims = decode_access_token(token)
+        if claims.get("role") == "approvals":
+            return claims.get("name", settings.demo_reviewer_name)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Approver API key or Approval Reviewer role is required.",
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Missing Approver API key or session.",
+    )
 
 
 def normalize_mobile_number(raw: str) -> str:

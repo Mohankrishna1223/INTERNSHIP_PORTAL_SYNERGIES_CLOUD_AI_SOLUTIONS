@@ -21,6 +21,7 @@ from app.services.permissions import (
     USER_PERMISSION_SCOPES,
     get_current_tutor,
     normalize_mobile_number,
+    require_approver_access,
     require_course_permission,
     resolve_user_permissions,
 )
@@ -28,6 +29,11 @@ from app.services.publishing_service import hydrate_lesson_urls, validate_lesson
 from app.services.storage_service import StorageService
 
 router = APIRouter(tags=["Publishing"])
+reviewer_router = APIRouter(
+    prefix="/api/reviewer",
+    dependencies=[Depends(require_approver_access)],
+    tags=["Approvals"],
+)
 
 
 @router.get("/api/tutor/publishing/lessons/{lesson_id}/validate")
@@ -228,7 +234,7 @@ def list_lesson_versions(
     return {"versions": db.list_content_versions(lesson_id)}
 
 
-@router.get("/api/reviewer/publishing/requests")
+@reviewer_router.get("/publishing/requests")
 def list_publish_approval_requests(
     db: DatabaseService = Depends(get_db),
     storage: StorageService = Depends(get_storage),
@@ -292,7 +298,7 @@ def list_publish_approval_requests(
     return {"requests": requests_list, "pending_count": pending_count}
 
 
-@router.post("/api/reviewer/publishing/lessons/{lesson_id}/approve")
+@reviewer_router.post("/publishing/lessons/{lesson_id}/approve")
 def approve_lesson_to_publish(
     lesson_id: str,
     payload: ReviewDecisionRequest | None = None,
@@ -337,7 +343,7 @@ def approve_lesson_to_publish(
     return {"lesson": hydrate_lesson_urls(updated, assignment, storage)}
 
 
-@router.post("/api/reviewer/publishing/lessons/{lesson_id}/suggest-edit")
+@reviewer_router.post("/publishing/lessons/{lesson_id}/suggest-edit")
 def suggest_edit_for_lesson(
     lesson_id: str,
     payload: SuggestEditRequest,
@@ -386,7 +392,7 @@ def suggest_edit_for_lesson(
     return {"lesson": hydrate_lesson_urls(updated, assignment, storage)}
 
 
-@router.get("/api/reviewer/applications")
+@reviewer_router.get("/applications")
 def list_student_applications_for_approval(db: DatabaseService = Depends(get_db)):
     """List all student internship applications for review on the Approvals page."""
     courses_by_id = {c["course_id"]: c for c in db.list_courses()}
@@ -409,7 +415,7 @@ def list_student_applications_for_approval(db: DatabaseService = Depends(get_db)
     return {"applications": enriched, "pending_count": pending_count}
 
 
-@router.post("/api/reviewer/applications/{application_id}/approve")
+@reviewer_router.post("/applications/{application_id}/approve")
 def approve_student_application(
     application_id: str,
     payload: ReviewDecisionRequest | None = None,
@@ -434,7 +440,7 @@ def approve_student_application(
     return {"application": updated}
 
 
-@router.post("/api/reviewer/applications/{application_id}/reject")
+@reviewer_router.post("/applications/{application_id}/reject")
 def reject_student_application(
     application_id: str,
     payload: ReviewDecisionRequest | None = None,
@@ -462,7 +468,7 @@ def reject_student_application(
 # ----------------------------------------------------------------------
 # Reviewer Portal Access Approvals (Cognito-verified user registrations)
 # ----------------------------------------------------------------------
-@router.get("/api/reviewer/users")
+@reviewer_router.get("/users")
 def list_portal_users_for_approval(db: DatabaseService = Depends(get_db)):
     """List verified-signup portal users awaiting Reviewer portal access approval."""
     users = [
@@ -475,7 +481,7 @@ def list_portal_users_for_approval(db: DatabaseService = Depends(get_db)):
     return {"users": users, "pending_count": pending_count}
 
 
-@router.post("/api/reviewer/users/{user_id}/approve")
+@reviewer_router.post("/users/{user_id}/approve")
 def approve_portal_user_access(
     user_id: str,
     payload: ReviewDecisionRequest | None = None,
@@ -506,7 +512,7 @@ def approve_portal_user_access(
     return {"user": updated}
 
 
-@router.post("/api/reviewer/users/{user_id}/reject")
+@reviewer_router.post("/users/{user_id}/reject")
 def reject_portal_user_access(
     user_id: str,
     payload: ReviewDecisionRequest | None = None,
@@ -558,7 +564,7 @@ class TutorPermissionsUpdateRequest(BaseModel):
     remove_course: bool = False
 
 
-@router.post("/api/reviewer/tutors", status_code=status.HTTP_201_CREATED)
+@reviewer_router.post("/tutors", status_code=status.HTTP_201_CREATED)
 def register_new_tutor(
     payload: TutorRegisterRequest,
     x_reviewer_name: str | None = Header(default="Curriculum Approver", alias="X-Reviewer-Name"),
@@ -653,7 +659,7 @@ def register_new_tutor(
     }
 
 
-@router.get("/api/reviewer/permissions")
+@reviewer_router.get("/permissions")
 def get_permission_manager_dashboard(db: DatabaseService = Depends(get_db)):
     """Return user scopes, tutor course scopes, courses, and portal access summary for the Permission Manager."""
     portal_users = [
@@ -724,7 +730,7 @@ def get_permission_manager_dashboard(db: DatabaseService = Depends(get_db)):
     }
 
 
-@router.put("/api/reviewer/users/{user_id}/permissions")
+@reviewer_router.put("/users/{user_id}/permissions")
 def update_portal_user_permissions(
     user_id: str,
     payload: UserPermissionsUpdateRequest,
@@ -754,7 +760,7 @@ def update_portal_user_permissions(
     return {"user": {**updated, "permissions": resolve_user_permissions(updated)}}
 
 
-@router.post("/api/reviewer/users/{user_id}/block")
+@reviewer_router.post("/users/{user_id}/block")
 def block_portal_user(
     user_id: str,
     payload: UserBlockRequest | None = None,
@@ -784,7 +790,7 @@ def block_portal_user(
     return {"user": {**updated, "permissions": []}}
 
 
-@router.post("/api/reviewer/users/{user_id}/unblock")
+@reviewer_router.post("/users/{user_id}/unblock")
 def unblock_portal_user(
     user_id: str,
     payload: ReviewDecisionRequest | None = None,
@@ -821,7 +827,7 @@ def unblock_portal_user(
     return {"user": {**updated, "permissions": resolve_user_permissions(updated)}}
 
 
-@router.put("/api/reviewer/tutors/{tutor_id}/permissions")
+@reviewer_router.put("/tutors/{tutor_id}/permissions")
 def update_tutor_permissions(
     tutor_id: str,
     payload: TutorPermissionsUpdateRequest,
@@ -869,3 +875,6 @@ def update_tutor_permissions(
             ],
         }
     }
+
+
+router.include_router(reviewer_router)

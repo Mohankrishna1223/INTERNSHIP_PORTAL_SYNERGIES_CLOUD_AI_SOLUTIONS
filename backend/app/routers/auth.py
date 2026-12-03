@@ -1,10 +1,8 @@
 """Role-based login and signed session token verification APIs."""
 
-import base64
 import hashlib
 import hmac
-import json
-import re
+import secrets
 import time
 from typing import Any, Dict, List, Optional
 
@@ -16,7 +14,10 @@ from app.dependencies import get_cognito, get_db, get_storage
 from app.services.cognito_service import CognitoService
 from app.services.db_service import DatabaseService, utc_now_iso
 from app.services.permissions import (
+    create_access_token,
+    decode_access_token,
     normalize_mobile_number as _normalize_mobile_number,
+    require_approver_api_key_header,
     require_student_scope,
     resolve_user_permissions,
 )
@@ -85,17 +86,6 @@ class CognitoSignUpRequest(BaseModel):
     password: str = Field(min_length=8)
 
 
-def _normalize_mobile_number(raw: str) -> str:
-    """Validate and normalize E.164 mobile number required by AWS Cognito."""
-    cleaned = re.sub(r"[\s\-()]+", "", (raw or "").strip())
-    if not re.match(r"^\+[1-9]\d{7,14}$", cleaned):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Enter a valid mobile number with country code (e.g. +919876543210).",
-        )
-    return cleaned
-
-
 class CognitoConfirmRequest(BaseModel):
     """OTP confirmation payload for Cognito email validation."""
 
@@ -135,13 +125,19 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(min_length=8)
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+class ApproverTicketRequest(BaseModel):
+    """Server-to-server HR Dashboard request for a 60s single-use Approvals launch ticket."""
+
+    reviewer_name: str = ""
+    reviewer_email: str = ""
+    target_tab: str = ""  # Optional: "permissions" | "users" | "applications" | "publish"
+    embed: bool = False
 
 
-def _b64url_decode(data: str) -> bytes:
-    padding = "=" * (-len(data) % 4)
-    return base64.urlsafe_b64decode(f"{data}{padding}")
+class ApproverTicketExchangeRequest(BaseModel):
+    """Browser payload to redeem a single-use HR SSO launch ticket once."""
+
+    ticket: str = Field(min_length=8)
 
 
 MAX_AVATAR_BYTES = 4 * 1024 * 1024
@@ -170,77 +166,6 @@ def _require_claims(authorization: Optional[str]) -> Dict[str, Any]:
         )
     token = authorization.split(" ", 1)[1].strip()
     return decode_access_token(token)
-
-
-def create_access_token(user: Dict[str, Any]) -> str:
-    """Create a signed HMAC-SHA256 bearer token for the authenticated user."""
-    settings = get_settings()
-    payload = {
-        "user_id": user["user_id"],
-        "role": user["role"],
-        "name": user["name"],
-        "email": user["email"],
-        "mobile_number": user.get("mobile_number", ""),
-        "specialty": user.get("specialty", ""),
-        "avatar_s3_key": user.get("avatar_s3_key", ""),
-        "auth_provider": user.get("auth_provider", "prototype"),
-        "email_verified": bool(user.get("email_verified", True)),
-        "portal_access_status": user.get("portal_access_status", "approved"),
-        "exp": int(time.time()) + int(settings.auth_token_ttl_seconds),
-    }
-    encoded_payload = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    signature = hmac.new(
-        settings.auth_secret_key.encode("utf-8"),
-        encoded_payload.encode("ascii"),
-        hashlib.sha256,
-    ).digest()
-    return f"{encoded_payload}.{_b64url_encode(signature)}"
-
-
-def decode_access_token(token: str) -> Dict[str, Any]:
-    """Verify HMAC signature and expiration, returning user claims."""
-    settings = get_settings()
-    try:
-        encoded_payload, encoded_sig = token.split(".", 1)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid session token format.",
-        ) from exc
-
-    expected_sig = hmac.new(
-        settings.auth_secret_key.encode("utf-8"),
-        encoded_payload.encode("ascii"),
-        hashlib.sha256,
-    ).digest()
-    try:
-        provided_sig = _b64url_decode(encoded_sig)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Malformed session signature.",
-        ) from exc
-
-    if not hmac.compare_digest(expected_sig, provided_sig):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or tampered session token.",
-        )
-
-    try:
-        payload = json.loads(_b64url_decode(encoded_payload).decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Corrupted session payload.",
-        ) from exc
-
-    if int(payload.get("exp", 0)) < int(time.time()):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session expired. Please sign in again.",
-        )
-    return payload
 
 
 def _resolve_tutors(db: DatabaseService) -> List[Dict[str, Any]]:
@@ -329,6 +254,89 @@ def login(
     return {
         "token": token,
         "user": session_user,
+    }
+
+
+@router.post("/approver-ticket")
+def create_approver_sso_ticket(
+    payload: ApproverTicketRequest | None = None,
+    _auth: str = Depends(require_approver_api_key_header),
+    db: DatabaseService = Depends(get_db),
+):
+    """Mint a single-use 60s launch ticket for an external HR platform (server-to-server only)."""
+    settings = get_settings()
+    raw_ticket = f"hr_{secrets.token_urlsafe(32)}"
+    ticket_hash = hashlib.sha256(raw_ticket.encode("utf-8")).hexdigest()
+    ttl = int(settings.approver_ticket_ttl_seconds)
+    now_ts = int(time.time())
+    expires_at = now_ts + ttl
+
+    reviewer_name = ((payload.reviewer_name if payload else "") or "").strip() or settings.demo_reviewer_name
+    reviewer_email = ((payload.reviewer_email if payload else "") or "").strip() or settings.demo_reviewer_email
+    target_tab = ((payload.target_tab if payload else "") or "").strip()
+    embed = bool(payload.embed) if payload else False
+
+    db.put_approver_ticket(
+        {
+            "ticket_hash": ticket_hash,
+            "reviewer_name": reviewer_name,
+            "reviewer_email": reviewer_email,
+            "target_tab": target_tab,
+            "embed": embed,
+            "consumed": False,
+            "created_at": utc_now_iso(),
+            "expires_at": expires_at,
+        }
+    )
+
+    launch_url = f"/approvals?ticket={raw_ticket}"
+    if embed:
+        launch_url += "&embed=1"
+    if target_tab:
+        launch_url += f"&tab={target_tab}"
+
+    return {
+        "ticket": raw_ticket,
+        "launch_url": launch_url,
+        "expires_in": ttl,
+    }
+
+
+@router.post("/exchange-ticket")
+def exchange_approver_sso_ticket(
+    payload: ApproverTicketExchangeRequest,
+    db: DatabaseService = Depends(get_db),
+):
+    """Redeem a single-use launch ticket once for a short-lived Approvals session JWT."""
+    settings = get_settings()
+    ticket_hash = hashlib.sha256(payload.ticket.strip().encode("utf-8")).hexdigest()
+    consumed = db.consume_approver_ticket(ticket_hash, int(time.time()))
+    if not consumed:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Launch ticket is invalid, expired, or has already been used.",
+        )
+
+    session_ttl = int(settings.approver_session_ttl_seconds)
+    session_user = {
+        "user_id": "reviewer-hr-sso",
+        "role": "approvals",
+        "name": consumed.get("reviewer_name") or settings.demo_reviewer_name,
+        "email": consumed.get("reviewer_email") or settings.demo_reviewer_email,
+        "specialty": "HR Platform Integration",
+        "avatar_s3_key": "",
+        "avatar_url": "",
+        "auth_provider": "hr_sso",
+        "email_verified": True,
+        "portal_access_status": "approved",
+    }
+    token = create_access_token(session_user, ttl_seconds=session_ttl)
+    return {
+        "token": token,
+        "user": session_user,
+        "target_tab": consumed.get("target_tab", ""),
+        "embed": bool(consumed.get("embed", False)),
+        "expires_in": session_ttl,
     }
 
 
