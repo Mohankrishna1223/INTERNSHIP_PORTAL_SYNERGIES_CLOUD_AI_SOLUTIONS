@@ -18,6 +18,7 @@ export default function CognitoAuthPage({ onLoginSuccess, onOpenPrototypeLogin }
   const [mode, setMode] = useState("signin"); // "signin" | "signup" | "confirm"
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [mobileNumber, setMobileNumber] = useState("");
   const [password, setPassword] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -49,6 +50,7 @@ export default function CognitoAuthPage({ onLoginSuccess, onOpenPrototypeLogin }
       const res = await portalApi.cognitoSignup({
         name: name.trim(),
         email: email.trim(),
+        mobile_number: mobileNumber.trim(),
         password,
       });
       setInfoMessage(
@@ -306,6 +308,20 @@ export default function CognitoAuthPage({ onLoginSuccess, onOpenPrototypeLogin }
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="cognito-signup-mobile">Mobile Number (with country code)</label>
+                <input
+                  id="cognito-signup-mobile"
+                  type="tel"
+                  className="input"
+                  placeholder="+919876543210"
+                  autoComplete="tel"
+                  value={mobileNumber}
+                  onChange={(e) => setMobileNumber(e.target.value)}
                   required
                 />
               </div>

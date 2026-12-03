@@ -57,18 +57,29 @@ class CognitoService:
         ).digest()
         return base64.b64encode(dig).decode("utf-8")
 
-    def sign_up(self, email: str, password: str, name: str) -> Dict[str, Any]:
+    def sign_up(
+        self,
+        email: str,
+        password: str,
+        name: str,
+        mobile_number: str = "",
+    ) -> Dict[str, Any]:
         """Register a new user in AWS Cognito and trigger email OTP verification."""
         _, client_id = self._require_configured()
         normalized_email = email.strip().lower()
+        base_attrs = [
+            {"Name": "email", "Value": normalized_email},
+            {"Name": "name", "Value": name.strip()},
+        ]
+        attrs = list(base_attrs)
+        if mobile_number.strip():
+            attrs.append({"Name": "phone_number", "Value": mobile_number.strip()})
+
         params: Dict[str, Any] = {
             "ClientId": client_id,
             "Username": normalized_email,
             "Password": password,
-            "UserAttributes": [
-                {"Name": "email", "Value": normalized_email},
-                {"Name": "name", "Value": name.strip()},
-            ],
+            "UserAttributes": attrs,
         }
         secret_hash = self._secret_hash(normalized_email)
         if secret_hash:
@@ -79,14 +90,23 @@ class CognitoService:
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "CognitoError")
             msg = exc.response.get("Error", {}).get("Message", str(exc))
-            if code == "UsernameExistsException":
+            if (
+                mobile_number.strip()
+                and code in ("NotAuthorizedException", "InvalidParameterException")
+                and "phone_number" in msg.lower()
+                and "unauthorized" in msg.lower()
+            ):
+                params["UserAttributes"] = base_attrs
+                resp = self._get_client().sign_up(**params)
+            elif code == "UsernameExistsException":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="An account with this email already exists in Cognito. Sign in or confirm your OTP code.",
                 ) from exc
-            if code in ("InvalidPasswordException", "InvalidParameterException"):
+            elif code in ("InvalidPasswordException", "InvalidParameterException"):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
+            else:
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
         except BotoCoreError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
@@ -219,5 +239,6 @@ class CognitoService:
             "sub": attrs.get("sub", normalized_email),
             "email": (attrs.get("email") or normalized_email).strip().lower(),
             "name": attrs.get("name") or normalized_email.split("@")[0],
+            "mobile_number": attrs.get("phone_number", ""),
             "email_verified": True,
         }

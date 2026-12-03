@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -74,7 +75,19 @@ class CognitoSignUpRequest(BaseModel):
 
     name: str = Field(min_length=2)
     email: str = Field(min_length=3)
+    mobile_number: str = Field(min_length=8)
     password: str = Field(min_length=8)
+
+
+def _normalize_mobile_number(raw: str) -> str:
+    """Validate and normalize E.164 mobile number required by AWS Cognito."""
+    cleaned = re.sub(r"[\s\-()]+", "", (raw or "").strip())
+    if not re.match(r"^\+[1-9]\d{7,14}$", cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter a valid mobile number with country code (e.g. +919876543210).",
+        )
+    return cleaned
 
 
 class CognitoConfirmRequest(BaseModel):
@@ -107,6 +120,7 @@ def create_access_token(user: Dict[str, Any]) -> str:
         "role": user["role"],
         "name": user["name"],
         "email": user["email"],
+        "mobile_number": user.get("mobile_number", ""),
         "specialty": user.get("specialty", ""),
         "auth_provider": user.get("auth_provider", "prototype"),
         "email_verified": bool(user.get("email_verified", True)),
@@ -249,7 +263,8 @@ def cognito_signup(
 ):
     """Register a user in AWS Cognito, trigger OTP email validation, and create a pending portal access record."""
     normalized_email = payload.email.strip().lower()
-    result = cognito.sign_up(normalized_email, payload.password, payload.name)
+    normalized_mobile = _normalize_mobile_number(payload.mobile_number)
+    result = cognito.sign_up(normalized_email, payload.password, payload.name, normalized_mobile)
     now = utc_now_iso()
     existing = db.get_portal_user(normalized_email)
     user_id = (existing or {}).get("user_id") or f"cognito-{result['user_sub']}"
@@ -260,6 +275,7 @@ def cognito_signup(
         "role": "student",
         "name": payload.name.strip(),
         "email": normalized_email,
+        "mobile_number": normalized_mobile,
         "specialty": "Internship Learner",
         "auth_provider": "cognito",
         "email_verified": bool(result.get("user_confirmed", False)),
@@ -337,6 +353,7 @@ def cognito_login(
         "role": "student",
         "name": (existing or {}).get("name") or cognito_user["name"],
         "email": normalized_email,
+        "mobile_number": (existing or {}).get("mobile_number") or cognito_user.get("mobile_number", ""),
         "specialty": "Internship Learner",
         "auth_provider": "cognito",
         "email_verified": True,
@@ -350,6 +367,7 @@ def cognito_login(
         "role": "student",
         "name": user_record["name"],
         "email": user_record["email"],
+        "mobile_number": user_record.get("mobile_number", ""),
         "specialty": user_record["specialty"],
         "auth_provider": "cognito",
         "email_verified": True,
@@ -375,12 +393,14 @@ def get_authenticated_user(
     auth_provider = claims.get("auth_provider", "prototype")
     portal_status = claims.get("portal_access_status", "approved")
     email_verified = bool(claims.get("email_verified", True))
+    mobile_number = claims.get("mobile_number", "")
 
     if auth_provider == "cognito":
         live_user = db.get_portal_user_by_id(claims["user_id"])
         if live_user:
             portal_status = live_user.get("portal_access_status", "pending")
             email_verified = bool(live_user.get("email_verified", True))
+            mobile_number = live_user.get("mobile_number", mobile_number)
         else:
             portal_status = "pending"
 
@@ -390,6 +410,7 @@ def get_authenticated_user(
             "role": claims["role"],
             "name": claims["name"],
             "email": claims["email"],
+            "mobile_number": mobile_number,
             "specialty": claims.get("specialty", ""),
             "auth_provider": auth_provider,
             "email_verified": email_verified,

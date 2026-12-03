@@ -529,7 +529,8 @@ export default function App() {
                   : "Waiting for Approval Reviewer"}
               </h1>
               <p className="body-6 muted" style={{ margin: "0 0 16px" }}>
-                Signed in as <strong>{authUser.name}</strong> ({authUser.email}). You cannot enroll in internships or open courses until an Approval Reviewer grants portal access on the Approvals page.
+                Signed in as <strong>{authUser.name}</strong> ({authUser.email}
+                {authUser.mobile_number ? ` · ${authUser.mobile_number}` : ""}). You cannot enroll in internships or open courses until an Approval Reviewer grants portal access on the Approvals page.
               </p>
 
               <div

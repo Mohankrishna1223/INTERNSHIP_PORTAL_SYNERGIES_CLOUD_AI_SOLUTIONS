@@ -347,7 +347,9 @@ export default function PublishApprovalPage({
                         {userItem.name}
                       </h2>
                       <div className="caption-2 muted">
-                        {userItem.email} · Registered at {userItem.created_at}
+                        {userItem.email}
+                        {userItem.mobile_number ? ` · ${userItem.mobile_number}` : ""}
+                        {` · Registered at ${userItem.created_at}`}
                       </div>
                     </div>
                   </div>

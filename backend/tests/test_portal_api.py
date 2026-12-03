@@ -306,12 +306,13 @@ class FakeCognito:
     def __init__(self):
         self.users: Dict[str, Dict[str, Any]] = {}
 
-    def sign_up(self, email: str, password: str, name: str):
+    def sign_up(self, email: str, password: str, name: str, mobile_number: str = ""):
         norm = email.strip().lower()
         self.users[norm] = {
             "sub": f"sub-{norm.split('@')[0]}",
             "email": norm,
             "name": name.strip(),
+            "mobile_number": mobile_number.strip(),
             "password": password,
             "confirmed": False,
             "code": "123456",
@@ -1088,12 +1089,25 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     """Cognito signup requires OTP confirmation and Reviewer portal approval before internship enrollment."""
     http, _db = client
 
-    # 1. Signup via Cognito
+    # Invalid mobile without country code is rejected
+    bad_mobile = await http.post(
+        "/api/auth/cognito/signup",
+        json={
+            "name": "Neha Patel",
+            "email": "neha.patel@synergiescloud.ai",
+            "mobile_number": "9876543210",
+            "password": "Password@123",
+        },
+    )
+    assert bad_mobile.status_code == 400
+
+    # 1. Signup via Cognito with E.164 mobile number
     signup_res = await http.post(
         "/api/auth/cognito/signup",
         json={
             "name": "Neha Patel",
             "email": "neha.patel@synergiescloud.ai",
+            "mobile_number": "+91 98765 43210",
             "password": "Password@123",
         },
     )
@@ -1124,6 +1138,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     user = login_body["user"]
     assert user["auth_provider"] == "cognito"
     assert user["email_verified"] is True
+    assert user["mobile_number"] == "+919876543210"
     assert user["portal_access_status"] == "pending"
 
     # 4. Enrollment/application is blocked until Reviewer approves portal access
@@ -1161,6 +1176,7 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     )
     assert me_res.status_code == 200
     assert me_res.json()["user"]["portal_access_status"] == "approved"
+    assert me_res.json()["user"]["mobile_number"] == "+919876543210"
 
     # 6. Now user is allowed to apply/enroll in internships
     allowed_enroll = await http.post(
