@@ -16,6 +16,7 @@ from app.services.permissions import (
     get_current_student,
     get_current_tutor,
     require_course_permission,
+    require_student_scope,
 )
 from app.services.publishing_service import get_total_course_lessons_count
 from app.services.storage_service import StorageService
@@ -87,6 +88,7 @@ def update_video_progress(
     db: DatabaseService = Depends(get_db),
 ):
     """Record student video watch time and lesson completion."""
+    require_student_scope(db, student["student_id"], "access_lessons")
     lesson = db.get_lesson(lesson_id)
     if (
         not lesson
@@ -134,6 +136,7 @@ def submit_lesson_assessment(
     db: DatabaseService = Depends(get_db),
 ):
     """Grade student quiz answers against the published lesson version."""
+    require_student_scope(db, student["student_id"], "access_lessons")
     lesson = db.get_lesson(lesson_id)
     if (
         not lesson

@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.dependencies import get_cognito, get_db, get_storage
 from app.services.cognito_service import CognitoService
 from app.services.db_service import DatabaseService, utc_now_iso
+from app.services.permissions import require_student_scope, resolve_user_permissions
 from app.services.storage_service import StorageService
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -418,8 +419,15 @@ def cognito_login(
     normalized_email = cognito_user["email"]
     now = utc_now_iso()
     existing = db.get_portal_user(normalized_email)
-    user_id = (existing or {}).get("user_id") or f"cognito-{cognito_user['sub']}"
     portal_status = (existing or {}).get("portal_access_status", "pending")
+    if portal_status == "blocked":
+        reason = ((existing or {}).get("block_reason") or "").strip()
+        suffix = f" Reason: {reason}" if reason else ""
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Your account has been blocked by the administrator.{suffix}",
+        )
+    user_id = (existing or {}).get("user_id") or f"cognito-{cognito_user['sub']}"
     user_record = {
         **(existing or {}),
         "user_id": user_id,
@@ -457,6 +465,8 @@ def cognito_login(
         "auth_provider": "cognito",
         "email_verified": True,
         "portal_access_status": user_record["portal_access_status"],
+        "permissions": resolve_user_permissions(user_record),
+        "block_reason": user_record.get("block_reason", ""),
     }
     token = create_access_token(session_user)
     return {"token": token, "user": session_user}
@@ -535,6 +545,8 @@ def get_authenticated_user(
     bio = ""
     avatar_s3_key = claims.get("avatar_s3_key", "")
     user_settings: Dict[str, Any] = {}
+    permissions: List[str] = []
+    block_reason = ""
 
     if claims.get("role") == "tutor":
         live_tutor = db.get_tutor(claims["user_id"])
@@ -557,8 +569,12 @@ def get_authenticated_user(
             bio = live_user.get("bio", "")
             avatar_s3_key = live_user.get("avatar_s3_key", avatar_s3_key)
             user_settings = live_user.get("settings") or {}
-        elif auth_provider == "cognito":
-            portal_status = "pending"
+            block_reason = live_user.get("block_reason", "")
+            permissions = resolve_user_permissions(live_user)
+        else:
+            if auth_provider == "cognito":
+                portal_status = "pending"
+            permissions = resolve_user_permissions(None) if auth_provider != "cognito" else []
 
     return {
         "user": {
@@ -574,6 +590,8 @@ def get_authenticated_user(
             "avatar_s3_key": avatar_s3_key,
             "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key),
             "settings": user_settings,
+            "permissions": permissions,
+            "block_reason": block_reason,
             "auth_provider": auth_provider,
             "email_verified": email_verified,
             "portal_access_status": portal_status,
@@ -590,6 +608,8 @@ def update_authenticated_user_profile(
 ):
     """Update the signed-in user's display name, contact details, and workspace settings."""
     claims = _require_claims(authorization)
+    if claims.get("role", "student") == "student":
+        require_student_scope(db, claims["user_id"], "edit_profile")
     clean_name = payload.name.strip()
     if len(clean_name) < 2:
         raise HTTPException(
@@ -676,6 +696,8 @@ def update_authenticated_user_profile(
             "avatar_s3_key": avatar_s3_key,
             "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key),
             "settings": updated_record["settings"],
+            "permissions": resolve_user_permissions(updated_record),
+            "block_reason": updated_record.get("block_reason", ""),
             "auth_provider": auth_provider,
             "email_verified": updated_record["email_verified"],
             "portal_access_status": updated_record["portal_access_status"],
@@ -694,6 +716,8 @@ async def upload_authenticated_user_avatar(
 ):
     """Upload a profile photo image to private S3 and link it to the signed-in user's profile."""
     claims = _require_claims(authorization)
+    if claims.get("role", "student") == "student":
+        require_student_scope(db, claims["user_id"], "edit_profile")
     raw_name = (file.filename or "avatar.png").strip()
     ext = "." + raw_name.rsplit(".", 1)[-1].lower() if "." in raw_name else ""
     content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
@@ -818,6 +842,8 @@ def _persist_user_avatar(
             "avatar_s3_key": avatar_s3_key,
             "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key),
             "settings": updated_record.get("settings") or {},
+            "permissions": resolve_user_permissions(updated_record),
+            "block_reason": updated_record.get("block_reason", ""),
             "auth_provider": auth_provider,
             "email_verified": updated_record["email_verified"],
             "portal_access_status": updated_record["portal_access_status"],

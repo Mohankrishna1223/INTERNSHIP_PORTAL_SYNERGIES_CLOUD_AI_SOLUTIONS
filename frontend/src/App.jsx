@@ -522,13 +522,16 @@ export default function App() {
                   </span>
                   <span
                     className={`badge ${
-                      authUser.portal_access_status === "rejected"
+                      authUser.portal_access_status === "rejected" ||
+                      authUser.portal_access_status === "blocked"
                         ? "badge-unpublished"
                         : "badge-ready_to_publish"
                     }`}
                   >
                     <Lock size={12} />{" "}
-                    {authUser.portal_access_status === "rejected"
+                    {authUser.portal_access_status === "blocked"
+                      ? "Account Blocked"
+                      : authUser.portal_access_status === "rejected"
                       ? "Portal Access Declined"
                       : "Pending Reviewer Approval"}
                   </span>
@@ -550,23 +553,34 @@ export default function App() {
               </div>
 
               <h1 className="heading-5" style={{ marginBottom: 8 }}>
-                {authUser.portal_access_status === "rejected"
+                {authUser.portal_access_status === "blocked"
+                  ? "Your portal access has been blocked"
+                  : authUser.portal_access_status === "rejected"
                   ? "Portal access was declined"
                   : "Waiting for Approval Reviewer"}
               </h1>
               <p className="body-6 muted" style={{ margin: "0 0 16px" }}>
                 Signed in as <strong>{authUser.name}</strong> ({authUser.email}
-                {authUser.mobile_number ? ` · ${authUser.mobile_number}` : ""}). You cannot enroll in internships or open courses until an Approval Reviewer grants portal access on the Approvals page.
+                {authUser.mobile_number ? ` · ${authUser.mobile_number}` : ""}).{" "}
+                {authUser.portal_access_status === "blocked"
+                  ? "An administrator has restricted portal and course access for this account."
+                  : "You cannot enroll in internships or open courses until an Approval Reviewer grants portal access on the Approvals page."}
               </p>
 
               <div
                 className={`alert ${
-                  authUser.portal_access_status === "rejected" ? "alert-error" : "alert-warning"
+                  authUser.portal_access_status === "rejected" ||
+                  authUser.portal_access_status === "blocked"
+                    ? "alert-error"
+                    : "alert-warning"
                 }`}
                 style={{ marginBottom: 16 }}
               >
                 <Lock size={16} style={{ verticalAlign: "middle", marginRight: 8 }} />
-                {authUser.portal_access_status === "rejected"
+                {authUser.portal_access_status === "blocked"
+                  ? authUser.block_reason ||
+                    "Your account is currently blocked by the Permission Manager. Contact the administrator to restore access."
+                  : authUser.portal_access_status === "rejected"
                   ? "Your account request was declined by the Approval Reviewer. You can submit an updated access request below."
                   : "Once an Approval Reviewer approves your account under Approvals -> User Access, click Refresh Access Status above."}
               </div>
@@ -586,25 +600,27 @@ export default function App() {
                 </div>
               )}
 
-              <form onSubmit={handleSendAccessRequest}>
-                <div className="field">
-                  <label htmlFor="portal-access-note">Message for Approval Reviewer (Optional)</label>
-                  <input
-                    id="portal-access-note"
-                    className="input"
-                    placeholder="e.g. Verified email, requesting internship portal access"
-                    value={accessRequestNote}
-                    onChange={(e) => setAccessRequestNote(e.target.value)}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={sendingAccessRequest}
-                >
-                  {sendingAccessRequest ? "Sending Request..." : "Send Approval Request"}
-                </button>
-              </form>
+              {authUser.portal_access_status !== "blocked" && (
+                <form onSubmit={handleSendAccessRequest}>
+                  <div className="field">
+                    <label htmlFor="portal-access-note">Message for Approval Reviewer (Optional)</label>
+                    <input
+                      id="portal-access-note"
+                      className="input"
+                      placeholder="e.g. Verified email, requesting internship portal access"
+                      value={accessRequestNote}
+                      onChange={(e) => setAccessRequestNote(e.target.value)}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={sendingAccessRequest}
+                  >
+                    {sendingAccessRequest ? "Sending Request..." : "Send Approval Request"}
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         ) : showProfilePage && (activeRole === "student" || activeRole === "tutor") ? (

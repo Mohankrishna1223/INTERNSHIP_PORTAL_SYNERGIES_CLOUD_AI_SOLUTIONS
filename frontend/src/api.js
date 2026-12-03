@@ -383,6 +383,45 @@ export const portalApi = {
       body: JSON.stringify({ note }),
     }),
 
+  getPermissionManager: () => request("/api/reviewer/permissions"),
+
+  updateUserPermissions: (userId, permissions, reviewerName = "Curriculum Approver") =>
+    request(`/api/reviewer/users/${userId}/permissions`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Reviewer-Name": reviewerName,
+      },
+      body: JSON.stringify({ permissions }),
+    }),
+
+  blockUserAccess: (userId, reason = "", reviewerName = "Curriculum Approver") =>
+    request(`/api/reviewer/users/${userId}/block`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Reviewer-Name": reviewerName,
+      },
+      body: JSON.stringify({ reason }),
+    }),
+
+  unblockUserAccess: (userId, reviewerName = "Curriculum Approver", note = "") =>
+    request(`/api/reviewer/users/${userId}/unblock`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Reviewer-Name": reviewerName,
+      },
+      body: JSON.stringify({ note }),
+    }),
+
+  updateTutorPermissions: (tutorId, payload) =>
+    request(`/api/reviewer/tutors/${tutorId}/permissions`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   getTutorCourseProgress: (tutorId, courseId) =>
     request(`/api/tutor/progress/course/${courseId}`, {
       headers: tutorHeaders(tutorId),

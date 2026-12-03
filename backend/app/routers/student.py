@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.dependencies import get_db, get_storage
 from app.models.schemas import InternshipApplicationCreate
 from app.services.db_service import DatabaseService, enrich_submissions_with_schedule, utc_now_iso
-from app.services.permissions import get_current_student
+from app.services.permissions import get_current_student, require_student_scope
 from app.services.publishing_service import build_student_curriculum
 from app.services.storage_service import StorageService
 
@@ -21,6 +21,7 @@ def get_student_course_curriculum(
     storage: StorageService = Depends(get_storage),
 ):
     """Return published-only curriculum for students whose application has been approved."""
+    require_student_scope(db, student["student_id"], "access_lessons")
     course = db.get_course(course_id)
     if not course:
         raise HTTPException(status_code=404, detail="Course not found.")
@@ -53,6 +54,7 @@ def list_my_submissions(
     storage: StorageService = Depends(get_storage),
 ):
     """List current student's assignment submissions ordered newest first with week/day metadata."""
+    require_student_scope(db, student["student_id"])
     submissions = enrich_submissions_with_schedule(db, db.list_submissions_by_student(student["student_id"]))
     for sub in submissions:
         sub["submission_url"] = storage.get_delivery_url(sub.get("submission_s3_key"))
@@ -66,6 +68,7 @@ def submit_internship_application(
     db: DatabaseService = Depends(get_db),
 ):
     """Submit a student internship application (starts as pending approval)."""
+    require_student_scope(db, student["student_id"], "apply_internship")
     portal_user = (
         db.get_portal_user_by_id(student["student_id"])
         if hasattr(db, "get_portal_user_by_id")
@@ -125,4 +128,5 @@ def list_my_applications(
     db: DatabaseService = Depends(get_db),
 ):
     """List current student's internship applications."""
+    require_student_scope(db, student["student_id"])
     return {"applications": db.list_applications_by_student(student["student_id"])}

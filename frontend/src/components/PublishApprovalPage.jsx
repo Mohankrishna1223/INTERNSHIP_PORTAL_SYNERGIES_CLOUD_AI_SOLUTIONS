@@ -8,8 +8,14 @@ import {
   FileText,
   GraduationCap,
   Lock,
+  LockOpen,
+  MagnifyingGlass,
   PlayCircle,
+  Plus,
+  Prohibit,
   ShieldCheck,
+  SlidersHorizontal,
+  Trash,
   Users,
   WarningCircle,
   XCircle,
@@ -22,17 +28,39 @@ const APPROVAL_BADGES = {
   changes_requested: { className: "badge-unpublished", label: "Edit Suggested" },
   approved: { className: "badge-published", label: "Approved" },
   rejected: { className: "badge-unpublished", label: "Rejected" },
+  blocked: { className: "badge-unpublished", label: "Blocked" },
 };
 
 export default function PublishApprovalPage({
   reviewerName = "Curriculum Approver",
   onRequestsChanged,
 }) {
-  const [sectionTab, setSectionTab] = useState("users"); // "users" | "applications" | "publish"
+  const [sectionTab, setSectionTab] = useState("users"); // "users" | "applications" | "publish" | "permissions"
   const hasAutoFocusedRef = useRef(false);
   const [requests, setRequests] = useState([]);
   const [applications, setApplications] = useState([]);
   const [portalUsers, setPortalUsers] = useState([]);
+  const [permSummary, setPermSummary] = useState({
+    total_users: 0,
+    approved_users: 0,
+    pending_users: 0,
+    blocked_users: 0,
+    total_tutors: 0,
+    active_tutors: 0,
+    inactive_tutors: 0,
+  });
+  const [userScopesMeta, setUserScopesMeta] = useState([]);
+  const [tutorScopesMeta, setTutorScopesMeta] = useState([]);
+  const [permUsers, setPermUsers] = useState([]);
+  const [permTutors, setPermTutors] = useState([]);
+  const [permCourses, setPermCourses] = useState([]);
+  const [permSubTab, setPermSubTab] = useState("users"); // "users" | "tutors"
+  const [permSearch, setPermSearch] = useState("");
+  const [permStatusFilter, setPermStatusFilter] = useState("all"); // "all" | "approved" | "blocked" | "pending"
+  const [userDraftPerms, setUserDraftPerms] = useState({});
+  const [blockReasonByUser, setBlockReasonByUser] = useState({});
+  const [tutorCoursePermsDraft, setTutorCoursePermsDraft] = useState({});
+  const [newCourseByTutor, setNewCourseByTutor] = useState({});
   const [publishPendingCount, setPublishPendingCount] = useState(0);
   const [appPendingCount, setAppPendingCount] = useState(0);
   const [userPendingCount, setUserPendingCount] = useState(0);
@@ -45,10 +73,11 @@ export default function PublishApprovalPage({
   async function loadAllApprovals() {
     setLoading(true);
     try {
-      const [pubData, appData, userData] = await Promise.all([
+      const [pubData, appData, userData, permData] = await Promise.all([
         portalApi.listPublishRequests(),
         portalApi.listApplicationRequests(),
         portalApi.listUserAccessRequests(),
+        portalApi.getPermissionManager(),
       ]);
       const pCount = pubData.pending_count ?? 0;
       const aCount = appData.pending_count ?? 0;
@@ -56,6 +85,27 @@ export default function PublishApprovalPage({
       setRequests(pubData.requests || []);
       setApplications(appData.applications || []);
       setPortalUsers(userData.users || []);
+      setPermSummary(permData.summary || {});
+      setUserScopesMeta(permData.user_scopes || []);
+      setTutorScopesMeta(permData.tutor_scopes || []);
+      setPermUsers(permData.users || []);
+      setPermTutors(permData.tutors || []);
+      setPermCourses(permData.courses || []);
+
+      const nextUserDrafts = {};
+      (permData.users || []).forEach((u) => {
+        nextUserDrafts[u.user_id] = Array.isArray(u.permissions) ? u.permissions : [];
+      });
+      setUserDraftPerms(nextUserDrafts);
+
+      const nextTutorDrafts = {};
+      (permData.tutors || []).forEach((t) => {
+        (t.course_assignments || []).forEach((ca) => {
+          nextTutorDrafts[`${t.tutor_id}::${ca.course_id}`] = ca.permissions || [];
+        });
+      });
+      setTutorCoursePermsDraft(nextTutorDrafts);
+
       setPublishPendingCount(pCount);
       setAppPendingCount(aCount);
       setUserPendingCount(uCount);
@@ -218,6 +268,217 @@ export default function PublishApprovalPage({
     }
   }
 
+  function toggleUserScope(userId, scopeKey) {
+    setUserDraftPerms((prev) => {
+      const current = prev[userId] || [];
+      const exists = current.includes(scopeKey);
+      return {
+        ...prev,
+        [userId]: exists ? current.filter((k) => k !== scopeKey) : [...current, scopeKey],
+      };
+    });
+  }
+
+  async function handleSaveUserPermissions(userItem) {
+    setBanner(null);
+    setActionProgress({
+      title: "Updating User Scope...",
+      subtitle: `Saving permissions for ${userItem.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.updateUserPermissions(
+        userItem.user_id,
+        userDraftPerms[userItem.user_id] || [],
+        reviewerName
+      );
+      await loadAllApprovals();
+      setBanner({
+        type: "success",
+        text: `Updated permission scope for ${userItem.name}.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleBlockUser(userItem) {
+    setBanner(null);
+    setActionProgress({
+      title: "Blocking User...",
+      subtitle: `Revoking portal access for ${userItem.name}...`,
+      percent: 45,
+    });
+    try {
+      const reason = (blockReasonByUser[userItem.user_id] || "").trim();
+      await portalApi.blockUserAccess(userItem.user_id, reason, reviewerName);
+      await loadAllApprovals();
+      setBanner({
+        type: "warning",
+        text: `${userItem.name} (${userItem.email}) is now blocked from portal access.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleUnblockUser(userItem) {
+    setBanner(null);
+    setActionProgress({
+      title: "Restoring Access...",
+      subtitle: `Unblocking ${userItem.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.unblockUserAccess(userItem.user_id, reviewerName);
+      await loadAllApprovals();
+      setBanner({
+        type: "success",
+        text: `Restored portal access for ${userItem.name} (${userItem.email}).`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  function toggleTutorCourseScope(tutorId, courseId, permKey) {
+    const key = `${tutorId}::${courseId}`;
+    setTutorCoursePermsDraft((prev) => {
+      const current = prev[key] || [];
+      const exists = current.includes(permKey);
+      return {
+        ...prev,
+        [key]: exists ? current.filter((k) => k !== permKey) : [...current, permKey],
+      };
+    });
+  }
+
+  async function handleToggleTutorActive(tutor) {
+    const nextActive = !tutor.active;
+    setBanner(null);
+    setActionProgress({
+      title: nextActive ? "Activating Tutor..." : "Blocking Tutor...",
+      subtitle: `Updating account access for ${tutor.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.updateTutorPermissions(tutor.tutor_id, { active: nextActive });
+      await loadAllApprovals();
+      setBanner({
+        type: nextActive ? "success" : "warning",
+        text: nextActive
+          ? `${tutor.name} can now access Tutor Studio.`
+          : `${tutor.name} has been blocked from Tutor Studio.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleSaveTutorCourseScope(tutor, courseId) {
+    const key = `${tutor.tutor_id}::${courseId}`;
+    setBanner(null);
+    setActionProgress({
+      title: "Saving Tutor Scope...",
+      subtitle: `Updating course permissions for ${tutor.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.updateTutorPermissions(tutor.tutor_id, {
+        course_id: courseId,
+        permissions: tutorCoursePermsDraft[key] || ["view"],
+      });
+      await loadAllApprovals();
+      setBanner({
+        type: "success",
+        text: `Updated ${courseId} scope for ${tutor.name}.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleRemoveTutorCourse(tutor, courseId) {
+    setBanner(null);
+    setActionProgress({
+      title: "Removing Course Scope...",
+      subtitle: `Unassigning ${courseId} from ${tutor.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.updateTutorPermissions(tutor.tutor_id, {
+        course_id: courseId,
+        remove_course: true,
+      });
+      await loadAllApprovals();
+      setBanner({
+        type: "warning",
+        text: `Removed ${courseId} access from ${tutor.name}.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleAssignTutorCourse(tutor) {
+    const chosenCourseId = newCourseByTutor[tutor.tutor_id];
+    if (!chosenCourseId) return;
+    setBanner(null);
+    setActionProgress({
+      title: "Assigning Course Scope...",
+      subtitle: `Granting ${chosenCourseId} access to ${tutor.name}...`,
+      percent: 45,
+    });
+    try {
+      await portalApi.updateTutorPermissions(tutor.tutor_id, {
+        course_id: chosenCourseId,
+        permissions: ["view", "edit_lesson", "create_assignment", "upload_video", "view_progress"],
+      });
+      setNewCourseByTutor((prev) => ({ ...prev, [tutor.tutor_id]: "" }));
+      await loadAllApprovals();
+      setBanner({
+        type: "success",
+        text: `Assigned ${chosenCourseId} permissions to ${tutor.name}.`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  const normalizedSearch = permSearch.trim().toLowerCase();
+  const filteredPermUsers = permUsers.filter((u) => {
+    const statusMatch =
+      permStatusFilter === "all" || (u.portal_access_status || "pending") === permStatusFilter;
+    const textMatch =
+      !normalizedSearch ||
+      (u.name || "").toLowerCase().includes(normalizedSearch) ||
+      (u.email || "").toLowerCase().includes(normalizedSearch);
+    return statusMatch && textMatch;
+  });
+
+  const filteredPermTutors = permTutors.filter((t) => {
+    if (!normalizedSearch) return true;
+    return (
+      (t.name || "").toLowerCase().includes(normalizedSearch) ||
+      (t.email || "").toLowerCase().includes(normalizedSearch) ||
+      (t.specialty || "").toLowerCase().includes(normalizedSearch)
+    );
+  });
+
   const visibleRequests =
     filterMode === "pending"
       ? requests.filter((r) => r.approval_status === "pending")
@@ -279,23 +540,32 @@ export default function PublishApprovalPage({
               >
                 <ClipboardText size={14} /> Publish Requests ({publishPendingCount})
               </button>
-            </div>
-            <div className="student-tabs">
               <button
                 type="button"
-                className={`student-tab ${filterMode === "pending" ? "active" : ""}`}
-                onClick={() => setFilterMode("pending")}
+                className={`student-tab ${sectionTab === "permissions" ? "active" : ""}`}
+                onClick={() => setSectionTab("permissions")}
               >
-                Pending Only
-              </button>
-              <button
-                type="button"
-                className={`student-tab ${filterMode === "all" ? "active" : ""}`}
-                onClick={() => setFilterMode("all")}
-              >
-                All History
+                <ShieldCheck size={14} /> Permission Manager
               </button>
             </div>
+            {sectionTab !== "permissions" && (
+              <div className="student-tabs">
+                <button
+                  type="button"
+                  className={`student-tab ${filterMode === "pending" ? "active" : ""}`}
+                  onClick={() => setFilterMode("pending")}
+                >
+                  Pending Only
+                </button>
+                <button
+                  type="button"
+                  className={`student-tab ${filterMode === "all" ? "active" : ""}`}
+                  onClick={() => setFilterMode("all")}
+                >
+                  All History
+                </button>
+              </div>
+            )}
             <button
               type="button"
               className="btn btn-outline"
@@ -321,6 +591,413 @@ export default function PublishApprovalPage({
       {loading ? (
         <div className="card">
           <FloatingDotsLoader inline label="Loading Approval Requests..." />
+        </div>
+      ) : sectionTab === "permissions" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="stats-grid">
+            <div className="card stat-card">
+              <div className="stat-label">Approved Users</div>
+              <div className="stat-value">{permSummary.approved_users ?? 0}</div>
+              <div className="caption-2 muted">{permSummary.total_users ?? 0} total registered</div>
+            </div>
+            <div className="card stat-card">
+              <div className="stat-label">Pending Approval</div>
+              <div className="stat-value">{permSummary.pending_users ?? 0}</div>
+              <div className="caption-2 muted">Awaiting portal unlock</div>
+            </div>
+            <div className="card stat-card">
+              <div className="stat-label">Blocked Users</div>
+              <div className="stat-value">{permSummary.blocked_users ?? 0}</div>
+              <div className="caption-2 muted">Restricted from portal</div>
+            </div>
+            <div className="card stat-card">
+              <div className="stat-label">Active Tutors</div>
+              <div className="stat-value">
+                {permSummary.active_tutors ?? 0}/{permSummary.total_tutors ?? 0}
+              </div>
+              <div className="caption-2 muted">{permSummary.inactive_tutors ?? 0} blocked tutors</div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+              <div className="row-gap">
+                <SlidersHorizontal size={18} color="var(--brand)" />
+                <h2 className="card-title">Role Scope Definitions & Controls</h2>
+              </div>
+              <div className="student-tabs">
+                <button
+                  type="button"
+                  className={`student-tab ${permSubTab === "users" ? "active" : ""}`}
+                  onClick={() => setPermSubTab("users")}
+                >
+                  <Users size={14} /> Users Scope & Blocking ({permUsers.length})
+                </button>
+                <button
+                  type="button"
+                  className={`student-tab ${permSubTab === "tutors" ? "active" : ""}`}
+                  onClick={() => setPermSubTab("tutors")}
+                >
+                  <ShieldCheck size={14} /> Tutors Course Scope ({permTutors.length})
+                </button>
+              </div>
+            </div>
+
+            <div className="grid-2" style={{ marginBottom: 16 }}>
+              <div
+                className="card"
+                style={{ background: "var(--surface-alt)", padding: 16 }}
+              >
+                <div className="title-4" style={{ marginBottom: 8 }}>
+                  Learner (User) Scope Boundaries
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {userScopesMeta.map((s) => (
+                    <div key={s.key} className="caption-2 muted">
+                      <strong>{s.label}:</strong> {s.description}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                className="card"
+                style={{ background: "var(--surface-alt)", padding: 16 }}
+              >
+                <div className="title-4" style={{ marginBottom: 8 }}>
+                  Instructor (Tutor) Scope Boundaries
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {tutorScopesMeta.map((s) => (
+                    <div key={s.key} className="caption-2 muted">
+                      <strong>{s.label}:</strong> {s.description}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="row-between" style={{ gap: 12, flexWrap: "wrap" }}>
+              <div style={{ position: "relative", flex: "1 1 260px", maxWidth: 420 }}>
+                <MagnifyingGlass
+                  size={16}
+                  style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "var(--muted)" }}
+                />
+                <input
+                  className="input"
+                  style={{ width: "100%", paddingLeft: 32 }}
+                  placeholder={
+                    permSubTab === "users"
+                      ? "Search users by name or email..."
+                      : "Search tutors by name, email, or specialty..."
+                  }
+                  value={permSearch}
+                  onChange={(e) => setPermSearch(e.target.value)}
+                />
+              </div>
+
+              {permSubTab === "users" && (
+                <div className="student-tabs">
+                  {[
+                    { id: "all", label: "All Users" },
+                    { id: "approved", label: "Approved" },
+                    { id: "blocked", label: "Blocked" },
+                    { id: "pending", label: "Pending" },
+                  ].map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className={`student-tab ${permStatusFilter === st.id ? "active" : ""}`}
+                      onClick={() => setPermStatusFilter(st.id)}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {permSubTab === "users" ? (
+            filteredPermUsers.length === 0 ? (
+              <div className="card">
+                <p className="muted" style={{ margin: 0 }}>
+                  No users match your current filter.
+                </p>
+              </div>
+            ) : (
+              filteredPermUsers.map((u) => {
+                const statusVal = u.portal_access_status || "pending";
+                const badgeCfg = APPROVAL_BADGES[statusVal] || APPROVAL_BADGES.pending;
+                const isBlocked = statusVal === "blocked";
+                const draftPerms = userDraftPerms[u.user_id] || [];
+                return (
+                  <div key={u.user_id} className="card">
+                    <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+                      <div>
+                        <div className="row-gap" style={{ marginBottom: 8 }}>
+                          <span className={`badge ${badgeCfg.className}`}>{badgeCfg.label}</span>
+                          <span className="badge badge-info">
+                            {u.email_verified ? "Email Verified" : "OTP Pending"}
+                          </span>
+                          <span className="badge badge-draft">
+                            {u.approved_courses || 0} Approved Courses
+                          </span>
+                        </div>
+                        <h3 className="card-title" style={{ margin: "4px 0" }}>
+                          {u.name}
+                        </h3>
+                        <div className="caption-2 muted">
+                          {u.email}
+                          {u.mobile_number ? ` · ${u.mobile_number}` : ""}
+                        </div>
+                      </div>
+
+                      <div className="row-gap" style={{ flexWrap: "wrap" }}>
+                        {statusVal === "pending" && (
+                          <button
+                            type="button"
+                            className="btn btn-success"
+                            onClick={() => handleApproveUserAccess(u)}
+                            disabled={Boolean(actionProgress)}
+                          >
+                            <CheckCircle size={16} /> Approve Portal Access
+                          </button>
+                        )}
+                        {isBlocked ? (
+                          <button
+                            type="button"
+                            className="btn btn-success"
+                            onClick={() => handleUnblockUser(u)}
+                            disabled={Boolean(actionProgress)}
+                          >
+                            <LockOpen size={16} /> Unblock User
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            onClick={() => handleBlockUser(u)}
+                            disabled={Boolean(actionProgress)}
+                          >
+                            <Prohibit size={16} /> Block User
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isBlocked && (
+                      <div className="alert alert-error" style={{ marginBottom: 12 }}>
+                        <strong>Blocked:</strong> {u.block_reason || "Blocked by Permission Manager."}
+                        {u.blocked_by ? ` (by ${u.blocked_by})` : ""}
+                      </div>
+                    )}
+
+                    <div
+                      className="card"
+                      style={{ background: "var(--surface-alt)", padding: 16 }}
+                    >
+                      <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+                        <strong className="body-4">Allowed User Scopes</strong>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => handleSaveUserPermissions(u)}
+                          disabled={Boolean(actionProgress) || isBlocked}
+                        >
+                          <ShieldCheck size={16} /> Save User Scope
+                        </button>
+                      </div>
+
+                      <div className="chip-group" style={{ marginBottom: isBlocked ? 0 : 12 }}>
+                        {userScopesMeta.map((scope) => {
+                          const enabled = !isBlocked && draftPerms.includes(scope.key);
+                          return (
+                            <button
+                              key={scope.key}
+                              type="button"
+                              className={`chip ${enabled ? "selected" : ""}`}
+                              onClick={() => toggleUserScope(u.user_id, scope.key)}
+                              disabled={Boolean(actionProgress) || isBlocked}
+                              title={scope.description}
+                            >
+                              {scope.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {!isBlocked && (
+                        <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
+                          <input
+                            className="input"
+                            style={{ flex: "1 1 240px" }}
+                            placeholder="Optional block reason (e.g. Policy violation, spam)..."
+                            value={blockReasonByUser[u.user_id] || ""}
+                            onChange={(e) =>
+                              setBlockReasonByUser((prev) => ({
+                                ...prev,
+                                [u.user_id]: e.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )
+          ) : filteredPermTutors.length === 0 ? (
+            <div className="card">
+              <p className="muted" style={{ margin: 0 }}>
+                No tutors match your search.
+              </p>
+            </div>
+          ) : (
+            filteredPermTutors.map((t) => {
+              const assignedSet = new Set((t.course_assignments || []).map((c) => c.course_id));
+              const unassignedCourses = permCourses.filter((c) => !assignedSet.has(c.course_id));
+              return (
+                <div key={t.tutor_id} className="card">
+                  <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+                    <div>
+                      <div className="row-gap" style={{ marginBottom: 8 }}>
+                        <span className={`badge ${t.active ? "badge-published" : "badge-unpublished"}`}>
+                          {t.active ? "Active Tutor" : "Blocked Tutor"}
+                        </span>
+                        <span className="badge badge-info">
+                          {(t.course_assignments || []).length} Assigned Courses
+                        </span>
+                      </div>
+                      <h3 className="card-title" style={{ margin: "4px 0" }}>
+                        {t.name}
+                      </h3>
+                      <div className="caption-2 muted">
+                        {t.email}
+                        {t.specialty ? ` · ${t.specialty}` : ""}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`btn ${t.active ? "btn-danger" : "btn-success"}`}
+                      onClick={() => handleToggleTutorActive(t)}
+                      disabled={Boolean(actionProgress)}
+                    >
+                      {t.active ? (
+                        <>
+                          <Prohibit size={16} /> Block Tutor Access
+                        </>
+                      ) : (
+                        <>
+                          <LockOpen size={16} /> Activate Tutor
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    {(t.course_assignments || []).length === 0 ? (
+                      <div className="alert alert-warning">
+                        This tutor has no assigned courses. Assign a course below to grant permissions.
+                      </div>
+                    ) : (
+                      (t.course_assignments || []).map((ca) => {
+                        const draftKey = `${t.tutor_id}::${ca.course_id}`;
+                        const currentPerms = tutorCoursePermsDraft[draftKey] || [];
+                        return (
+                          <div
+                            key={ca.course_id}
+                            className="card"
+                            style={{ background: "var(--surface-alt)", padding: 16 }}
+                          >
+                            <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+                              <div>
+                                <div className="body-4" style={{ fontWeight: 600 }}>
+                                  {ca.course_title}
+                                </div>
+                                <div className="caption-2 muted">{ca.course_id}</div>
+                              </div>
+                              <div className="row-gap">
+                                <button
+                                  type="button"
+                                  className="btn btn-primary"
+                                  onClick={() => handleSaveTutorCourseScope(t, ca.course_id)}
+                                  disabled={Boolean(actionProgress)}
+                                >
+                                  <CheckCircle size={16} /> Save Scope
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline"
+                                  onClick={() => handleRemoveTutorCourse(t, ca.course_id)}
+                                  disabled={Boolean(actionProgress)}
+                                >
+                                  <Trash size={16} /> Remove
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="chip-group">
+                              {tutorScopesMeta.map((scope) => {
+                                const enabled = currentPerms.includes(scope.key);
+                                return (
+                                  <button
+                                    key={scope.key}
+                                    type="button"
+                                    className={`chip ${enabled ? "selected" : ""}`}
+                                    onClick={() =>
+                                      toggleTutorCourseScope(t.tutor_id, ca.course_id, scope.key)
+                                    }
+                                    disabled={Boolean(actionProgress)}
+                                    title={scope.description}
+                                  >
+                                    {scope.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+
+                    {unassignedCourses.length > 0 && (
+                      <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <select
+                          className="select"
+                          style={{ flex: "1 1 240px" }}
+                          value={newCourseByTutor[t.tutor_id] || ""}
+                          onChange={(e) =>
+                            setNewCourseByTutor((prev) => ({
+                              ...prev,
+                              [t.tutor_id]: e.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">Select a course to assign scope...</option>
+                          {unassignedCourses.map((c) => (
+                            <option key={c.course_id} value={c.course_id}>
+                              {c.title} ({c.course_id})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={() => handleAssignTutorCourse(t)}
+                          disabled={!newCourseByTutor[t.tutor_id] || Boolean(actionProgress)}
+                        >
+                          <Plus size={16} /> Assign Course
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       ) : sectionTab === "users" ? (
         visibleUsers.length === 0 ? (
@@ -394,6 +1071,25 @@ export default function PublishApprovalPage({
                         disabled={Boolean(actionProgress)}
                       >
                         <XCircle size={16} /> Decline Access
+                      </button>
+                    )}
+                    {accessStatus === "blocked" ? (
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => handleUnblockUser(userItem)}
+                        disabled={Boolean(actionProgress)}
+                      >
+                        <LockOpen size={16} /> Unblock User
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => handleBlockUser(userItem)}
+                        disabled={Boolean(actionProgress)}
+                      >
+                        <Prohibit size={16} /> Block User
                       </button>
                     )}
                   </div>

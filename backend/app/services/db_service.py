@@ -150,6 +150,22 @@ class DatabaseService:
         )
         return [_from_dynamo(item) for item in resp.get("Items", [])]
 
+    def put_tutor_assignment(
+        self, course_id: str, tutor_id: str, permissions: List[str]
+    ) -> Dict[str, Any]:
+        record = {
+            "course_id": course_id,
+            "tutor_id": tutor_id,
+            "permissions": list(permissions),
+        }
+        self._table("course_tutor_assignments").put_item(Item=_to_dynamo(record))
+        return record
+
+    def delete_tutor_assignment(self, course_id: str, tutor_id: str) -> None:
+        self._table("course_tutor_assignments").delete_item(
+            Key={"course_id": course_id, "tutor_id": tutor_id}
+        )
+
     # ------------------------------------------------------------------
     # Courses, Weeks & Days
     # ------------------------------------------------------------------

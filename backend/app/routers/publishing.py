@@ -1,6 +1,8 @@
 """Controlled publishing lifecycle APIs (validate, ready, publish, unpublish, versions)."""
 
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from pydantic import BaseModel, Field
 
 from app.dependencies import get_db, get_storage
 from app.models.schemas import (
@@ -11,7 +13,14 @@ from app.models.schemas import (
     TutorPermission,
 )
 from app.services.db_service import DatabaseService, utc_now_iso
-from app.services.permissions import get_current_tutor, require_course_permission
+from app.services.permissions import (
+    DEFAULT_USER_SCOPES,
+    TUTOR_PERMISSION_SCOPES,
+    USER_PERMISSION_SCOPES,
+    get_current_tutor,
+    require_course_permission,
+    resolve_user_permissions,
+)
 from app.services.publishing_service import hydrate_lesson_urls, validate_lesson_for_publish
 from app.services.storage_service import StorageService
 
@@ -476,9 +485,16 @@ def approve_portal_user_access(
         raise HTTPException(status_code=404, detail="Registered user not found.")
 
     reviewer_name = (x_reviewer_name or "Curriculum Approver").strip()
+    existing_perms = user_item.get("permissions")
     updated = {
         **user_item,
         "portal_access_status": "approved",
+        "permissions": (
+            existing_perms
+            if isinstance(existing_perms, list) and existing_perms
+            else list(DEFAULT_USER_SCOPES)
+        ),
+        "block_reason": "",
         "reviewed_by": reviewer_name,
         "reviewed_at": utc_now_iso(),
         "review_note": payload.note.strip() if payload and payload.note else "",
@@ -509,3 +525,239 @@ def reject_portal_user_access(
     }
     db.put_portal_user(updated)
     return {"user": updated}
+
+
+# ----------------------------------------------------------------------
+# Reviewer Permission Manager (User Scopes, Tutor Scopes & Blocking)
+# ----------------------------------------------------------------------
+class UserPermissionsUpdateRequest(BaseModel):
+    permissions: List[str] = Field(default_factory=list)
+
+
+class UserBlockRequest(BaseModel):
+    reason: str = ""
+
+
+class TutorPermissionsUpdateRequest(BaseModel):
+    active: Optional[bool] = None
+    course_id: Optional[str] = None
+    permissions: Optional[List[str]] = None
+    remove_course: bool = False
+
+
+@router.get("/api/reviewer/permissions")
+def get_permission_manager_dashboard(db: DatabaseService = Depends(get_db)):
+    """Return user scopes, tutor course scopes, courses, and portal access summary for the Permission Manager."""
+    portal_users = [
+        u for u in db.list_portal_users()
+        if u.get("auth_provider", "cognito") == "cognito"
+    ]
+    courses = db.list_courses()
+    course_map = {c["course_id"]: c for c in courses}
+    all_apps = db.list_all_applications()
+
+    enriched_users = []
+    for user in portal_users:
+        uid = user.get("user_id", "")
+        approved_courses = sum(
+            1 for a in all_apps if a.get("student_id") == uid and a.get("status") == "approved"
+        )
+        enriched_users.append(
+            {
+                **user,
+                "permissions": resolve_user_permissions(user),
+                "approved_courses": approved_courses,
+            }
+        )
+
+    tutors = db.list_tutors()
+    enriched_tutors = []
+    valid_tutor_perms = [p.value for p in TutorPermission]
+    for tutor in tutors:
+        assignments = db.list_assignments_for_tutor(tutor["tutor_id"])
+        enriched_assignments = []
+        for a in assignments:
+            c = course_map.get(a["course_id"], {})
+            enriched_assignments.append(
+                {
+                    "course_id": a["course_id"],
+                    "course_title": c.get("title", a["course_id"]),
+                    "permissions": [p for p in (a.get("permissions") or []) if p in valid_tutor_perms],
+                }
+            )
+        enriched_tutors.append(
+            {
+                **tutor,
+                "active": bool(tutor.get("active", True)),
+                "course_assignments": enriched_assignments,
+            }
+        )
+
+    approved_count = sum(1 for u in enriched_users if u.get("portal_access_status") == "approved")
+    blocked_count = sum(1 for u in enriched_users if u.get("portal_access_status") == "blocked")
+    pending_count = sum(1 for u in enriched_users if u.get("portal_access_status", "pending") == "pending")
+    active_tutors = sum(1 for t in enriched_tutors if t["active"])
+
+    return {
+        "summary": {
+            "total_users": len(enriched_users),
+            "approved_users": approved_count,
+            "pending_users": pending_count,
+            "blocked_users": blocked_count,
+            "total_tutors": len(enriched_tutors),
+            "active_tutors": active_tutors,
+            "inactive_tutors": len(enriched_tutors) - active_tutors,
+        },
+        "user_scopes": USER_PERMISSION_SCOPES,
+        "tutor_scopes": TUTOR_PERMISSION_SCOPES,
+        "users": enriched_users,
+        "tutors": enriched_tutors,
+        "courses": courses,
+    }
+
+
+@router.put("/api/reviewer/users/{user_id}/permissions")
+def update_portal_user_permissions(
+    user_id: str,
+    payload: UserPermissionsUpdateRequest,
+    x_reviewer_name: str | None = Header(default="Curriculum Approver", alias="X-Reviewer-Name"),
+    db: DatabaseService = Depends(get_db),
+):
+    """Update allowed learner scopes for a registered user."""
+    user_item = db.get_portal_user_by_id(user_id)
+    if not user_item:
+        raise HTTPException(status_code=404, detail="Registered user not found.")
+
+    invalid = [p for p in payload.permissions if p not in DEFAULT_USER_SCOPES]
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown user permission scopes: {', '.join(invalid)}",
+        )
+    deduped = [p for p in DEFAULT_USER_SCOPES if p in payload.permissions]
+    reviewer_name = (x_reviewer_name or "Curriculum Approver").strip()
+    updated = {
+        **user_item,
+        "permissions": deduped,
+        "permissions_updated_by": reviewer_name,
+        "permissions_updated_at": utc_now_iso(),
+    }
+    db.put_portal_user(updated)
+    return {"user": {**updated, "permissions": resolve_user_permissions(updated)}}
+
+
+@router.post("/api/reviewer/users/{user_id}/block")
+def block_portal_user(
+    user_id: str,
+    payload: UserBlockRequest | None = None,
+    x_reviewer_name: str | None = Header(default="Curriculum Approver", alias="X-Reviewer-Name"),
+    db: DatabaseService = Depends(get_db),
+):
+    """Immediately block a portal user from accessing courses, submissions, or signing in."""
+    user_item = db.get_portal_user_by_id(user_id)
+    if not user_item:
+        raise HTTPException(status_code=404, detail="Registered user not found.")
+
+    reviewer_name = (x_reviewer_name or "Curriculum Approver").strip()
+    now = utc_now_iso()
+    prior_status = user_item.get("portal_access_status", "pending")
+    reason = (payload.reason.strip() if payload and payload.reason else "") or "Blocked by Permission Manager."
+    updated = {
+        **user_item,
+        "pre_block_status": user_item.get("pre_block_status") or (prior_status if prior_status != "blocked" else "approved"),
+        "portal_access_status": "blocked",
+        "block_reason": reason,
+        "blocked_by": reviewer_name,
+        "blocked_at": now,
+        "reviewed_by": reviewer_name,
+        "reviewed_at": now,
+    }
+    db.put_portal_user(updated)
+    return {"user": {**updated, "permissions": []}}
+
+
+@router.post("/api/reviewer/users/{user_id}/unblock")
+def unblock_portal_user(
+    user_id: str,
+    payload: ReviewDecisionRequest | None = None,
+    x_reviewer_name: str | None = Header(default="Curriculum Approver", alias="X-Reviewer-Name"),
+    db: DatabaseService = Depends(get_db),
+):
+    """Restore a blocked user's portal access and previous scopes."""
+    user_item = db.get_portal_user_by_id(user_id)
+    if not user_item:
+        raise HTTPException(status_code=404, detail="Registered user not found.")
+
+    reviewer_name = (x_reviewer_name or "Curriculum Approver").strip()
+    now = utc_now_iso()
+    restored_status = user_item.get("pre_block_status") or "approved"
+    if restored_status == "blocked":
+        restored_status = "approved"
+    existing_perms = user_item.get("permissions")
+    updated = {
+        **user_item,
+        "portal_access_status": restored_status,
+        "permissions": (
+            existing_perms
+            if isinstance(existing_perms, list) and existing_perms
+            else (list(DEFAULT_USER_SCOPES) if restored_status == "approved" else [])
+        ),
+        "block_reason": "",
+        "unblocked_by": reviewer_name,
+        "unblocked_at": now,
+        "reviewed_by": reviewer_name,
+        "reviewed_at": now,
+        "review_note": payload.note.strip() if payload and payload.note else "Access restored.",
+    }
+    db.put_portal_user(updated)
+    return {"user": {**updated, "permissions": resolve_user_permissions(updated)}}
+
+
+@router.put("/api/reviewer/tutors/{tutor_id}/permissions")
+def update_tutor_permissions(
+    tutor_id: str,
+    payload: TutorPermissionsUpdateRequest,
+    db: DatabaseService = Depends(get_db),
+):
+    """Activate/block a tutor and update course-level tutor permission scopes."""
+    tutor = db.get_tutor(tutor_id)
+    if not tutor:
+        raise HTTPException(status_code=404, detail="Tutor not found.")
+
+    if payload.active is not None:
+        tutor = db.update_tutor(tutor_id, {"active": bool(payload.active)}) or tutor
+
+    if payload.course_id:
+        course = db.get_course(payload.course_id)
+        if not course:
+            raise HTTPException(status_code=404, detail="Course not found.")
+        if payload.remove_course:
+            db.delete_tutor_assignment(payload.course_id, tutor_id)
+        else:
+            valid_perms = [p.value for p in TutorPermission]
+            requested = payload.permissions if payload.permissions is not None else [TutorPermission.VIEW_COURSE.value]
+            invalid = [p for p in requested if p not in valid_perms]
+            if invalid:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unknown tutor permission scopes: {', '.join(invalid)}",
+                )
+            deduped = [p for p in valid_perms if p in requested]
+            db.put_tutor_assignment(payload.course_id, tutor_id, deduped)
+
+    courses = {c["course_id"]: c for c in db.list_courses()}
+    assignments = db.list_assignments_for_tutor(tutor_id)
+    return {
+        "tutor": {
+            **tutor,
+            "active": bool(tutor.get("active", True)),
+            "course_assignments": [
+                {
+                    "course_id": a["course_id"],
+                    "course_title": courses.get(a["course_id"], {}).get("title", a["course_id"]),
+                    "permissions": a.get("permissions", []),
+                }
+                for a in assignments
+            ],
+        }
+    }

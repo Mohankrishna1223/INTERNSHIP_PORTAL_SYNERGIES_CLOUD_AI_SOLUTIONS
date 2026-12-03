@@ -17,6 +17,7 @@ from app.services.permissions import (
     get_current_student,
     get_current_tutor,
     require_course_permission,
+    require_student_scope,
 )
 from app.services.storage_service import StorageService
 
@@ -155,9 +156,11 @@ def review_student_submission(
 def create_student_submission_presigned_upload(
     payload: PresignUploadRequest,
     student=Depends(get_current_student),
+    db: DatabaseService = Depends(get_db),
     storage: StorageService = Depends(get_storage),
 ):
     """Generate a private S3 presigned PUT URL for larger student deliverable uploads."""
+    require_student_scope(db, student["student_id"], "submit_assignments")
     return storage.create_presigned_upload(
         course_id=payload.course_id,
         category=f"submissions/{student['student_id']}",
@@ -171,9 +174,11 @@ async def upload_student_submission_file(
     course_id: str = Form(...),
     file: UploadFile = File(...),
     student=Depends(get_current_student),
+    db: DatabaseService = Depends(get_db),
     storage: StorageService = Depends(get_storage),
 ):
     """Upload student assignment deliverable (PDF/DOCX/ZIP) to private S3."""
+    require_student_scope(db, student["student_id"], "submit_assignments")
     data = await file.read()
     s3_key = storage.upload_bytes(
         course_id=course_id,
@@ -197,6 +202,7 @@ def submit_student_assignment(
     storage: StorageService = Depends(get_storage),
 ):
     """Submit an assignment deliverable for a published lesson."""
+    require_student_scope(db, student["student_id"], "submit_assignments")
     assignment = db.get_assignment(payload.assignment_id)
     if not assignment:
         raise HTTPException(status_code=404, detail="Assignment not found.")

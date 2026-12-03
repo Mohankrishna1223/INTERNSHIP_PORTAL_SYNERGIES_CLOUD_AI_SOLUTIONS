@@ -99,6 +99,26 @@ class InMemoryDB:
     def list_tutors_for_course(self, course_id: str):
         return deepcopy([a for a in self.tutor_assignments if a["course_id"] == course_id])
 
+    def put_tutor_assignment(self, course_id: str, tutor_id: str, permissions: List[str]):
+        for idx, item in enumerate(self.tutor_assignments):
+            if item["course_id"] == course_id and item["tutor_id"] == tutor_id:
+                self.tutor_assignments[idx] = {
+                    "course_id": course_id,
+                    "tutor_id": tutor_id,
+                    "permissions": list(permissions),
+                }
+                return deepcopy(self.tutor_assignments[idx])
+        rec = {"course_id": course_id, "tutor_id": tutor_id, "permissions": list(permissions)}
+        self.tutor_assignments.append(rec)
+        return deepcopy(rec)
+
+    def delete_tutor_assignment(self, course_id: str, tutor_id: str):
+        self.tutor_assignments = [
+            item
+            for item in self.tutor_assignments
+            if not (item["course_id"] == course_id and item["tutor_id"] == tutor_id)
+        ]
+
     def list_courses(self):
         return deepcopy(list(self.courses.values()))
 
@@ -1294,4 +1314,75 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     )
     assert del_avatar.status_code == 200
     assert del_avatar.json()["avatar_url"] == ""
+
+    # 9. Permission Manager dashboard: inspect scopes, restrict user scope, block/unblock user, update tutor scope
+    perm_dash = await http.get("/api/reviewer/permissions")
+    assert perm_dash.status_code == 200
+    dash_body = perm_dash.json()
+    assert len(dash_body["users"]) == 1
+    assert len(dash_body["tutors"]) >= 2
+    assert len(dash_body["user_scopes"]) >= 4
+    assert len(dash_body["tutor_scopes"]) >= 5
+
+    # Disable submit_assignments scope for Neha
+    upd_user_perms = await http.put(
+        f"/api/reviewer/users/{user['user_id']}/permissions",
+        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        json={"permissions": ["browse_catalog", "apply_internship", "access_lessons"]},
+    )
+    assert upd_user_perms.status_code == 200
+    assert "submit_assignments" not in upd_user_perms.json()["user"]["permissions"]
+
+    # Attempt to apply again or access profile while edit_profile disabled -> 403
+    denied_profile = await http.put(
+        "/api/auth/me/profile",
+        headers={"Authorization": f"Bearer {updated_token}"},
+        json={"name": "Blocked Edit"},
+    )
+    assert denied_profile.status_code == 403
+
+    # Block user -> blocks login and student endpoints immediately
+    block_res = await http.post(
+        f"/api/reviewer/users/{user['user_id']}/block",
+        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        json={"reason": "Suspicious activity"},
+    )
+    assert block_res.status_code == 200
+    assert block_res.json()["user"]["portal_access_status"] == "blocked"
+
+    blocked_login = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "neha.patel@synergiescloud.ai", "password": "Password@456"},
+    )
+    assert blocked_login.status_code == 403
+
+    blocked_me = await http.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {updated_token}"},
+    )
+    assert blocked_me.status_code == 200
+    assert blocked_me.json()["user"]["portal_access_status"] == "blocked"
+    assert "Suspicious activity" in blocked_me.json()["user"]["block_reason"]
+
+    # Unblock user -> restores portal access cleanly
+    unblock_res = await http.post(
+        f"/api/reviewer/users/{user['user_id']}/unblock",
+        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        json={},
+    )
+    assert unblock_res.status_code == 200
+    assert unblock_res.json()["user"]["portal_access_status"] == "approved"
+
+    # Update tutor course permissions & deactivate tutor
+    tutor_perm_res = await http.put(
+        "/api/reviewer/tutors/tutor-b/permissions",
+        json={
+            "active": True,
+            "course_id": "course-genai",
+            "permissions": ["view", "edit_lesson"],
+        },
+    )
+    assert tutor_perm_res.status_code == 200
+    assigned_ids = [c["course_id"] for c in tutor_perm_res.json()["tutor"]["course_assignments"]]
+    assert "course-genai" in assigned_ids
 
