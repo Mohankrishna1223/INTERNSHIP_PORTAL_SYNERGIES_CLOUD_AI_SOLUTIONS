@@ -15,7 +15,11 @@ from app.config import get_settings
 from app.dependencies import get_cognito, get_db, get_storage
 from app.services.cognito_service import CognitoService
 from app.services.db_service import DatabaseService, utc_now_iso
-from app.services.permissions import require_student_scope, resolve_user_permissions
+from app.services.permissions import (
+    normalize_mobile_number as _normalize_mobile_number,
+    require_student_scope,
+    resolve_user_permissions,
+)
 from app.services.storage_service import StorageService
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -371,10 +375,25 @@ def cognito_confirm_signup(
     db: DatabaseService = Depends(get_db),
     cognito: CognitoService = Depends(get_cognito),
 ):
-    """Verify Cognito email OTP code; user remains pending Reviewer portal approval."""
+    """Verify email OTP code; confirms either a registered tutor or a pending student."""
     normalized_email = payload.email.strip().lower()
     cognito.confirm_sign_up(normalized_email, payload.code)
     now = utc_now_iso()
+
+    existing_tutor = db.get_tutor_by_email(normalized_email) if hasattr(db, "get_tutor_by_email") else None
+    if existing_tutor:
+        updated_tutor = db.update_tutor(
+            existing_tutor["tutor_id"],
+            {"email_verified": True, "updated_at": now},
+        ) or {**existing_tutor, "email_verified": True}
+        return {
+            "confirmed": True,
+            "role": "tutor",
+            "email": normalized_email,
+            "portal_access_status": "approved" if updated_tutor.get("active", True) else "blocked",
+            "message": "Tutor email verified! You can now sign in with Tutor Login.",
+        }
+
     existing = db.get_portal_user(normalized_email)
     user_record = {
         **(existing or {}),
@@ -392,6 +411,7 @@ def cognito_confirm_signup(
     db.put_portal_user(user_record)
     return {
         "confirmed": True,
+        "role": "student",
         "email": normalized_email,
         "portal_access_status": user_record["portal_access_status"],
         "message": "Email verified! Your portal access is awaiting Approval Reviewer sign-off.",
@@ -467,6 +487,47 @@ def cognito_login(
         "portal_access_status": user_record["portal_access_status"],
         "permissions": resolve_user_permissions(user_record),
         "block_reason": user_record.get("block_reason", ""),
+    }
+    token = create_access_token(session_user)
+    return {"token": token, "user": session_user}
+
+
+@router.post("/cognito/tutor-login")
+def cognito_tutor_login(
+    payload: LoginRequest,
+    db: DatabaseService = Depends(get_db),
+    cognito: CognitoService = Depends(get_cognito),
+    storage: StorageService = Depends(get_storage),
+):
+    """Authenticate a Cognito-registered Tutor account and enforce active tutor permissions."""
+    cognito_user = cognito.sign_in(payload.email, payload.password)
+    normalized_email = cognito_user["email"]
+    tutor = db.get_tutor_by_email(normalized_email)
+    if not tutor:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No Tutor account found for this email. Ask an Approval Reviewer to register your Tutor account.",
+        )
+    if not tutor.get("active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your Tutor account has been deactivated by the administrator.",
+        )
+
+    avatar_s3_key = tutor.get("avatar_s3_key", "")
+    session_user = {
+        "user_id": tutor["tutor_id"],
+        "role": "tutor",
+        "name": tutor.get("name") or cognito_user["name"],
+        "email": normalized_email,
+        "mobile_number": tutor.get("mobile_number") or cognito_user.get("mobile_number", ""),
+        "specialty": tutor.get("specialty", ""),
+        "avatar_s3_key": avatar_s3_key,
+        "avatar_url": _hydrate_avatar_url(storage, avatar_s3_key),
+        "settings": tutor.get("settings") or {},
+        "auth_provider": "cognito",
+        "email_verified": True,
+        "portal_access_status": "approved",
     }
     token = create_access_token(session_user)
     return {"token": token, "user": session_user}

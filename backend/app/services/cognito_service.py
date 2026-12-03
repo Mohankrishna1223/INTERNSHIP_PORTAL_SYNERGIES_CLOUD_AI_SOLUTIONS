@@ -12,14 +12,16 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException, status
 
 from app.config import get_settings
+from app.services.aws_clients import _boto_kwargs
 
 
 class CognitoService:
-    """Wraps AWS Cognito public App Client flows (no IAM credentials required)."""
+    """Wraps AWS Cognito App Client flows and optional IAM-signed admin provisioning."""
 
     def __init__(self, client=None):
         self._settings = get_settings()
         self._client = client
+        self._admin_client = None
 
     def _get_client(self):
         if self._client is not None:
@@ -31,6 +33,16 @@ class CognitoService:
             config=Config(signature_version=UNSIGNED),
         )
         return self._client
+
+    def _get_admin_client(self):
+        if self._client is not None:
+            return self._client
+        if self._admin_client is None:
+            kwargs = _boto_kwargs(ignore_dynamodb_endpoint=True)
+            region = (self._settings.cognito_region or self._settings.aws_region or "ap-south-2").strip()
+            kwargs["region_name"] = region
+            self._admin_client = boto3.client("cognito-idp", **kwargs)
+        return self._admin_client
 
     def _require_configured(self) -> tuple[str, str]:
         pool_id = (self._settings.cognito_user_pool_id or "").strip()
@@ -114,6 +126,76 @@ class CognitoService:
             "user_sub": resp.get("UserSub", normalized_email),
             "user_confirmed": bool(resp.get("UserConfirmed", False)),
             "delivery": resp.get("CodeDeliveryDetails", {}),
+        }
+
+    def provision_tutor_user(
+        self,
+        email: str,
+        password: str,
+        name: str,
+        mobile_number: str = "",
+    ) -> Dict[str, Any]:
+        """Configure a tutor account in Cognito (admin create + permanent password, or sign_up OTP fallback)."""
+        pool_id, _ = self._require_configured()
+        normalized_email = email.strip().lower()
+        attrs = [
+            {"Name": "email", "Value": normalized_email},
+            {"Name": "email_verified", "Value": "true"},
+            {"Name": "name", "Value": name.strip()},
+        ]
+        if mobile_number.strip():
+            attrs.append({"Name": "phone_number", "Value": mobile_number.strip()})
+
+        has_aws_creds = bool(
+            (self._settings.aws_access_key_id or "").strip()
+            and (self._settings.aws_secret_access_key or "").strip()
+        )
+        if has_aws_creds or self._client is not None:
+            admin_client = self._get_admin_client()
+            if hasattr(admin_client, "admin_create_user") and hasattr(admin_client, "admin_set_user_password"):
+                try:
+                    resp = admin_client.admin_create_user(
+                        UserPoolId=pool_id,
+                        Username=normalized_email,
+                        UserAttributes=attrs,
+                        TemporaryPassword=password,
+                        MessageAction="SUPPRESS",
+                    )
+                    admin_client.admin_set_user_password(
+                        UserPoolId=pool_id,
+                        Username=normalized_email,
+                        Password=password,
+                        Permanent=True,
+                    )
+                    user_attrs = {
+                        a["Name"]: a["Value"]
+                        for a in resp.get("User", {}).get("Attributes", [])
+                    }
+                    return {
+                        "user_sub": user_attrs.get("sub", normalized_email),
+                        "user_confirmed": True,
+                        "delivery": {},
+                        "provision_mode": "admin",
+                    }
+                except ClientError as exc:
+                    code = exc.response.get("Error", {}).get("Code", "CognitoError")
+                    msg = exc.response.get("Error", {}).get("Message", str(exc))
+                    if code == "UsernameExistsException":
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="An account with this email already exists. Use another email.",
+                        ) from exc
+                    if code in ("InvalidPasswordException", "InvalidParameterException"):
+                        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
+                    if code not in ("AccessDeniedException", "UnrecognizedClientException", "NotAuthorizedException"):
+                        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=msg) from exc
+                except BotoCoreError:
+                    pass
+
+        fallback = self.sign_up(normalized_email, password, name, mobile_number)
+        return {
+            **fallback,
+            "provision_mode": "otp",
         }
 
     def confirm_sign_up(self, email: str, code: str) -> Dict[str, Any]:

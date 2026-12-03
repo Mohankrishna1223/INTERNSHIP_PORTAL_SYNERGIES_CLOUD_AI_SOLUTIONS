@@ -197,6 +197,13 @@ export const portalApi = {
       body: JSON.stringify({ email, password }),
     }),
 
+  cognitoTutorLogin: (email, password) =>
+    request("/api/auth/cognito/tutor-login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    }),
+
   requestPortalAccess: (token, note = "") =>
     request("/api/auth/cognito/request-access", {
       method: "POST",
@@ -419,6 +426,16 @@ export const portalApi = {
     request(`/api/reviewer/tutors/${tutorId}/permissions`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  registerTutor: (payload, reviewerName = "Curriculum Approver") =>
+    request("/api/reviewer/tutors", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Reviewer-Name": reviewerName,
+      },
       body: JSON.stringify(payload),
     }),
 

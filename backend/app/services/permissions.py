@@ -1,11 +1,23 @@
 """Course-level tutor permissions, user scope checks, and identity dependencies."""
 
+import re
 from typing import Any, Dict, List, Optional
 from fastapi import Depends, Header, HTTPException, status
 
 from app.dependencies import get_db
 from app.models.schemas import TutorPermission
 from app.services.db_service import DatabaseService
+
+
+def normalize_mobile_number(raw: str) -> str:
+    """Validate and normalize E.164 mobile number with country code."""
+    cleaned = re.sub(r"[\s\-()]+", "", (raw or "").strip())
+    if not re.match(r"^\+[1-9]\d{7,14}$", cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter a valid mobile number with country code (e.g. +919876543210).",
+        )
+    return cleaned
 
 USER_PERMISSION_SCOPES: List[Dict[str, str]] = [
     {

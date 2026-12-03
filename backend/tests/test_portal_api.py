@@ -81,6 +81,17 @@ class InMemoryDB:
     def get_tutor(self, tutor_id: str):
         return deepcopy(self.tutors.get(tutor_id))
 
+    def get_tutor_by_email(self, email: str):
+        target = (email or "").strip().lower()
+        for t in self.tutors.values():
+            if (t.get("email") or "").strip().lower() == target:
+                return deepcopy(t)
+        return None
+
+    def put_tutor(self, tutor_item: Dict[str, Any]):
+        self.tutors[tutor_item["tutor_id"]] = deepcopy(tutor_item)
+        return deepcopy(tutor_item)
+
     def update_tutor(self, tutor_id: str, updates: Dict[str, Any]):
         if tutor_id not in self.tutors:
             return None
@@ -338,6 +349,26 @@ class FakeCognito:
             "code": "123456",
         }
         return {"user_sub": self.users[norm]["sub"], "user_confirmed": False, "delivery": {}}
+
+    def provision_tutor_user(self, email: str, password: str, name: str, mobile_number: str = ""):
+        norm = email.strip().lower()
+        if norm in self.users:
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
+        self.users[norm] = {
+            "sub": f"sub-{norm.split('@')[0]}",
+            "email": norm,
+            "name": name.strip(),
+            "mobile_number": mobile_number.strip(),
+            "password": password,
+            "confirmed": True,
+            "code": "123456",
+        }
+        return {
+            "user_sub": self.users[norm]["sub"],
+            "user_confirmed": True,
+            "delivery": {},
+            "provision_mode": "admin",
+        }
 
     def confirm_sign_up(self, email: str, code: str):
         norm = email.strip().lower()
@@ -1385,4 +1416,51 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     assert tutor_perm_res.status_code == 200
     assigned_ids = [c["course_id"] for c in tutor_perm_res.json()["tutor"]["course_assignments"]]
     assert "course-genai" in assigned_ids
+
+    # 10. Reviewer registers a new Tutor configured in Cognito & Tutor signs in via Tutor Login
+    reg_tutor = await http.post(
+        "/api/reviewer/tutors",
+        headers={"X-Reviewer-Name": "Curriculum Lead Reviewer"},
+        json={
+            "name": "Dr. Kavya Rao",
+            "email": "kavya.tutor@synergiescloud.ai",
+            "password": "TutorPassword@1",
+            "specialty": "Cloud Security",
+            "course_ids": ["course-genai"],
+            "permissions": ["view", "edit_lesson", "create_assignment"],
+        },
+    )
+    assert reg_tutor.status_code == 201
+    new_tutor = reg_tutor.json()["tutor"]
+    assert new_tutor["email"] == "kavya.tutor@synergiescloud.ai"
+    assert reg_tutor.json()["email_confirmed"] is True
+
+    # Student account cannot sign in using tutor-login
+    student_as_tutor = await http.post(
+        "/api/auth/cognito/tutor-login",
+        json={"email": "neha.patel@synergiescloud.ai", "password": "Password@456"},
+    )
+    assert student_as_tutor.status_code == 403
+
+    # Registered Tutor signs in using Tutor Login -> gets tutor role and accesses dashboard
+    tutor_login = await http.post(
+        "/api/auth/cognito/tutor-login",
+        json={"email": "kavya.tutor@synergiescloud.ai", "password": "TutorPassword@1"},
+    )
+    assert tutor_login.status_code == 200
+    tutor_body = tutor_login.json()
+    assert tutor_body["user"]["role"] == "tutor"
+    assert tutor_body["user"]["user_id"] == new_tutor["tutor_id"]
+
+    # Blocking that tutor blocks future Tutor Login attempts
+    block_tutor = await http.put(
+        f"/api/reviewer/tutors/{new_tutor['tutor_id']}/permissions",
+        json={"active": False},
+    )
+    assert block_tutor.status_code == 200
+    blocked_tutor_login = await http.post(
+        "/api/auth/cognito/tutor-login",
+        json={"email": "kavya.tutor@synergiescloud.ai", "password": "TutorPassword@1"},
+    )
+    assert blocked_tutor_login.status_code == 403
 

@@ -1,10 +1,11 @@
 """Controlled publishing lifecycle APIs (validate, ready, publish, unpublish, versions)."""
 
+import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.dependencies import get_db, get_storage
+from app.dependencies import get_cognito, get_db, get_storage
 from app.models.schemas import (
     ContentStatus,
     PublishActionRequest,
@@ -12,12 +13,14 @@ from app.models.schemas import (
     SuggestEditRequest,
     TutorPermission,
 )
+from app.services.cognito_service import CognitoService
 from app.services.db_service import DatabaseService, utc_now_iso
 from app.services.permissions import (
     DEFAULT_USER_SCOPES,
     TUTOR_PERMISSION_SCOPES,
     USER_PERMISSION_SCOPES,
     get_current_tutor,
+    normalize_mobile_number,
     require_course_permission,
     resolve_user_permissions,
 )
@@ -538,11 +541,116 @@ class UserBlockRequest(BaseModel):
     reason: str = ""
 
 
+class TutorRegisterRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=3)
+    password: str = Field(min_length=8)
+    mobile_number: str = ""
+    specialty: str = ""
+    course_ids: List[str] = Field(default_factory=list)
+    permissions: List[str] = Field(default_factory=lambda: [p.value for p in TutorPermission])
+
+
 class TutorPermissionsUpdateRequest(BaseModel):
     active: Optional[bool] = None
     course_id: Optional[str] = None
     permissions: Optional[List[str]] = None
     remove_course: bool = False
+
+
+@router.post("/api/reviewer/tutors", status_code=status.HTTP_201_CREATED)
+def register_new_tutor(
+    payload: TutorRegisterRequest,
+    x_reviewer_name: str | None = Header(default="Curriculum Approver", alias="X-Reviewer-Name"),
+    db: DatabaseService = Depends(get_db),
+    cognito: CognitoService = Depends(get_cognito),
+):
+    """Create a new Tutor account in AWS Cognito and save profile + course scopes in DynamoDB."""
+    clean_name = payload.name.strip()
+    if len(clean_name) < 2:
+        raise HTTPException(status_code=400, detail="Tutor name must be at least 2 characters.")
+
+    normalized_email = payload.email.strip().lower()
+    if "@" not in normalized_email:
+        raise HTTPException(status_code=400, detail="Enter a valid tutor email address.")
+
+    if db.get_tutor_by_email(normalized_email):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A tutor account with this email already exists.",
+        )
+
+    clean_mobile = (
+        normalize_mobile_number(payload.mobile_number)
+        if payload.mobile_number.strip()
+        else ""
+    )
+    valid_perms = [p.value for p in TutorPermission]
+    invalid_perms = [p for p in payload.permissions if p not in valid_perms]
+    if invalid_perms:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown tutor permission scopes: {', '.join(invalid_perms)}",
+        )
+    deduped_perms = [p for p in valid_perms if p in payload.permissions] or [TutorPermission.VIEW_COURSE.value]
+
+    prov = cognito.provision_tutor_user(
+        normalized_email,
+        payload.password,
+        clean_name,
+        clean_mobile,
+    )
+
+    now = utc_now_iso()
+    reviewer_name = (x_reviewer_name or "Curriculum Approver").strip()
+    tutor_id = f"tutor-{uuid.uuid4().hex[:8]}"
+    tutor_record = {
+        "tutor_id": tutor_id,
+        "name": clean_name,
+        "email": normalized_email,
+        "mobile_number": clean_mobile,
+        "specialty": payload.specialty.strip() or "Internship Mentor",
+        "active": True,
+        "auth_provider": "cognito",
+        "cognito_sub": prov.get("user_sub", normalized_email),
+        "email_verified": bool(prov.get("user_confirmed", False)),
+        "created_by": reviewer_name,
+        "created_at": now,
+        "updated_at": now,
+    }
+    db.put_tutor(tutor_record)
+
+    courses = {c["course_id"]: c for c in db.list_courses()}
+    assigned = []
+    for cid in payload.course_ids:
+        if cid in courses:
+            db.put_tutor_assignment(cid, tutor_id, deduped_perms)
+            assigned.append(
+                {
+                    "course_id": cid,
+                    "course_title": courses[cid].get("title", cid),
+                    "permissions": deduped_perms,
+                }
+            )
+
+    confirmed = bool(prov.get("user_confirmed", False))
+    msg = (
+        f"Tutor {clean_name} created in Cognito and ready to sign in via Tutor Login."
+        if confirmed
+        else (
+            f"Tutor {clean_name} created! An email OTP code was sent to {normalized_email} "
+            "to confirm the Cognito account before first sign-in."
+        )
+    )
+    return {
+        "tutor": {
+            **tutor_record,
+            "course_assignments": assigned,
+        },
+        "email_confirmed": confirmed,
+        "provision_mode": prov.get("provision_mode", "otp"),
+        "message": msg,
+    }
 
 
 @router.get("/api/reviewer/permissions")

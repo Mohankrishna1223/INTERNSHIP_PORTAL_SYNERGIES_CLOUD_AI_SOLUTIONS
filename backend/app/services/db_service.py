@@ -122,6 +122,19 @@ class DatabaseService:
         item = resp.get("Item")
         return _from_dynamo(item) if item else None
 
+    def get_tutor_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        target = (email or "").strip().lower()
+        if not target:
+            return None
+        for tutor in self.list_tutors():
+            if (tutor.get("email") or "").strip().lower() == target:
+                return tutor
+        return None
+
+    def put_tutor(self, tutor_item: Dict[str, Any]) -> Dict[str, Any]:
+        self._table("tutors").put_item(Item=_to_dynamo(tutor_item))
+        return tutor_item
+
     def update_tutor(self, tutor_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         existing = self.get_tutor(tutor_id)
         if not existing:

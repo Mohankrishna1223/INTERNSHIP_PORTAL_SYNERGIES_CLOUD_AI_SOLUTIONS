@@ -5,8 +5,11 @@ import {
   CheckCircle,
   ClipboardText,
   Clock,
+  Eye,
+  EyeSlash,
   FileText,
   GraduationCap,
+  Key,
   Lock,
   LockOpen,
   MagnifyingGlass,
@@ -16,6 +19,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash,
+  UserPlus,
   Users,
   WarningCircle,
   XCircle,
@@ -61,6 +65,18 @@ export default function PublishApprovalPage({
   const [blockReasonByUser, setBlockReasonByUser] = useState({});
   const [tutorCoursePermsDraft, setTutorCoursePermsDraft] = useState({});
   const [newCourseByTutor, setNewCourseByTutor] = useState({});
+  const [newTutorForm, setNewTutorForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+    mobile_number: "",
+    specialty: "",
+    course_ids: [],
+    permissions: ["view", "upload_video", "edit_lesson", "create_assignment", "publish_lesson", "view_progress"],
+  });
+  const [showNewTutorPassword, setShowNewTutorPassword] = useState(false);
+  const [pendingTutorOtpEmail, setPendingTutorOtpEmail] = useState("");
+  const [pendingTutorOtpCode, setPendingTutorOtpCode] = useState("");
   const [publishPendingCount, setPublishPendingCount] = useState(0);
   const [appPendingCount, setAppPendingCount] = useState(0);
   const [userPendingCount, setUserPendingCount] = useState(0);
@@ -459,6 +475,81 @@ export default function PublishApprovalPage({
     }
   }
 
+  async function handleRegisterTutor(e) {
+    e.preventDefault();
+    setBanner(null);
+    setActionProgress({
+      title: "Registering Tutor in Cognito...",
+      subtitle: `Creating ${newTutorForm.name || newTutorForm.email} and configuring course scope...`,
+      percent: 45,
+    });
+    try {
+      const res = await portalApi.registerTutor(
+        {
+          name: newTutorForm.name.trim(),
+          email: newTutorForm.email.trim(),
+          password: newTutorForm.password,
+          mobile_number: newTutorForm.mobile_number.trim(),
+          specialty: newTutorForm.specialty.trim(),
+          course_ids: newTutorForm.course_ids,
+          permissions: newTutorForm.permissions,
+        },
+        reviewerName
+      );
+      if (!res.email_confirmed) {
+        setPendingTutorOtpEmail(newTutorForm.email.trim().toLowerCase());
+      } else {
+        setPendingTutorOtpEmail("");
+      }
+      setNewTutorForm({
+        name: "",
+        email: "",
+        password: "",
+        mobile_number: "",
+        specialty: "",
+        course_ids: [],
+        permissions: ["view", "upload_video", "edit_lesson", "create_assignment", "publish_lesson", "view_progress"],
+      });
+      await loadAllApprovals();
+      setBanner({
+        type: res.email_confirmed ? "success" : "warning",
+        text: res.message || "Tutor registered and configured.",
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
+  async function handleConfirmNewTutorOtp(e) {
+    e.preventDefault();
+    if (!pendingTutorOtpEmail || !pendingTutorOtpCode.trim()) return;
+    setBanner(null);
+    setActionProgress({
+      title: "Verifying Tutor Email OTP...",
+      subtitle: `Confirming ${pendingTutorOtpEmail} in Cognito...`,
+      percent: 50,
+    });
+    try {
+      const res = await portalApi.cognitoConfirm({
+        email: pendingTutorOtpEmail,
+        code: pendingTutorOtpCode.trim(),
+      });
+      setPendingTutorOtpEmail("");
+      setPendingTutorOtpCode("");
+      await loadAllApprovals();
+      setBanner({
+        type: "success",
+        text: res.message || "Tutor email verified! Ready for Tutor Login.",
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setActionProgress(null);
+    }
+  }
+
   const normalizedSearch = permSearch.trim().toLowerCase();
   const filteredPermUsers = permUsers.filter((u) => {
     const statusMatch =
@@ -848,155 +939,351 @@ export default function PublishApprovalPage({
                 );
               })
             )
-          ) : filteredPermTutors.length === 0 ? (
-            <div className="card">
-              <p className="muted" style={{ margin: 0 }}>
-                No tutors match your search.
-              </p>
-            </div>
           ) : (
-            filteredPermTutors.map((t) => {
-              const assignedSet = new Set((t.course_assignments || []).map((c) => c.course_id));
-              const unassignedCourses = permCourses.filter((c) => !assignedSet.has(c.course_id));
-              return (
-                <div key={t.tutor_id} className="card">
-                  <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div className="card">
+                <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+                  <div className="row-gap">
+                    <UserPlus size={18} color="var(--brand)" />
                     <div>
-                      <div className="row-gap" style={{ marginBottom: 8 }}>
-                        <span className={`badge ${t.active ? "badge-published" : "badge-unpublished"}`}>
-                          {t.active ? "Active Tutor" : "Blocked Tutor"}
-                        </span>
-                        <span className="badge badge-info">
-                          {(t.course_assignments || []).length} Assigned Courses
-                        </span>
-                      </div>
-                      <h3 className="card-title" style={{ margin: "4px 0" }}>
-                        {t.name}
+                      <h3 className="card-title" style={{ margin: 0 }}>
+                        Register New Tutor (Cognito + Course Scope)
                       </h3>
                       <div className="caption-2 muted">
-                        {t.email}
-                        {t.specialty ? ` · ${t.specialty}` : ""}
+                        Create a Tutor account with Login Email &amp; Password directly in Cognito and grant initial course permissions.
                       </div>
                     </div>
-
-                    <button
-                      type="button"
-                      className={`btn ${t.active ? "btn-danger" : "btn-success"}`}
-                      onClick={() => handleToggleTutorActive(t)}
-                      disabled={Boolean(actionProgress)}
-                    >
-                      {t.active ? (
-                        <>
-                          <Prohibit size={16} /> Block Tutor Access
-                        </>
-                      ) : (
-                        <>
-                          <LockOpen size={16} /> Activate Tutor
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    {(t.course_assignments || []).length === 0 ? (
-                      <div className="alert alert-warning">
-                        This tutor has no assigned courses. Assign a course below to grant permissions.
-                      </div>
-                    ) : (
-                      (t.course_assignments || []).map((ca) => {
-                        const draftKey = `${t.tutor_id}::${ca.course_id}`;
-                        const currentPerms = tutorCoursePermsDraft[draftKey] || [];
-                        return (
-                          <div
-                            key={ca.course_id}
-                            className="card"
-                            style={{ background: "var(--surface-alt)", padding: 16 }}
-                          >
-                            <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
-                              <div>
-                                <div className="body-4" style={{ fontWeight: 600 }}>
-                                  {ca.course_title}
-                                </div>
-                                <div className="caption-2 muted">{ca.course_id}</div>
-                              </div>
-                              <div className="row-gap">
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  onClick={() => handleSaveTutorCourseScope(t, ca.course_id)}
-                                  disabled={Boolean(actionProgress)}
-                                >
-                                  <CheckCircle size={16} /> Save Scope
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-outline"
-                                  onClick={() => handleRemoveTutorCourse(t, ca.course_id)}
-                                  disabled={Boolean(actionProgress)}
-                                >
-                                  <Trash size={16} /> Remove
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="chip-group">
-                              {tutorScopesMeta.map((scope) => {
-                                const enabled = currentPerms.includes(scope.key);
-                                return (
-                                  <button
-                                    key={scope.key}
-                                    type="button"
-                                    className={`chip ${enabled ? "selected" : ""}`}
-                                    onClick={() =>
-                                      toggleTutorCourseScope(t.tutor_id, ca.course_id, scope.key)
-                                    }
-                                    disabled={Boolean(actionProgress)}
-                                    title={scope.description}
-                                  >
-                                    {scope.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-
-                    {unassignedCourses.length > 0 && (
-                      <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
-                        <select
-                          className="select"
-                          style={{ flex: "1 1 240px" }}
-                          value={newCourseByTutor[t.tutor_id] || ""}
-                          onChange={(e) =>
-                            setNewCourseByTutor((prev) => ({
-                              ...prev,
-                              [t.tutor_id]: e.target.value,
-                            }))
-                          }
-                        >
-                          <option value="">Select a course to assign scope...</option>
-                          {unassignedCourses.map((c) => (
-                            <option key={c.course_id} value={c.course_id}>
-                              {c.title} ({c.course_id})
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          onClick={() => handleAssignTutorCourse(t)}
-                          disabled={!newCourseByTutor[t.tutor_id] || Boolean(actionProgress)}
-                        >
-                          <Plus size={16} /> Assign Course
-                        </button>
-                      </div>
-                    )}
                   </div>
                 </div>
-              );
-            })
+
+                {pendingTutorOtpEmail && (
+                  <form
+                    onSubmit={handleConfirmNewTutorOtp}
+                    className="alert alert-warning"
+                    style={{ marginBottom: 16 }}
+                  >
+                    <div className="body-4" style={{ marginBottom: 8 }}>
+                      <strong>OTP Verification Required for {pendingTutorOtpEmail}:</strong> Enter the email verification code sent by Cognito to activate immediate sign-in.
+                    </div>
+                    <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <input
+                        className="input"
+                        style={{ flex: "1 1 180px" }}
+                        placeholder="6-digit OTP code"
+                        value={pendingTutorOtpCode}
+                        onChange={(e) => setPendingTutorOtpCode(e.target.value)}
+                        required
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={Boolean(actionProgress)}
+                      >
+                        <Key size={16} /> Confirm Tutor OTP
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <form onSubmit={handleRegisterTutor}>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="new-tutor-name">Tutor Full Name *</label>
+                      <input
+                        id="new-tutor-name"
+                        className="input"
+                        placeholder="e.g. Dr. Kavya Rao"
+                        value={newTutorForm.name}
+                        onChange={(e) =>
+                          setNewTutorForm((prev) => ({ ...prev, name: e.target.value }))
+                        }
+                        required
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="new-tutor-email">Tutor Login Email *</label>
+                      <input
+                        id="new-tutor-email"
+                        type="email"
+                        className="input"
+                        placeholder="tutor.name@synergiescloud.ai"
+                        value={newTutorForm.email}
+                        onChange={(e) =>
+                          setNewTutorForm((prev) => ({ ...prev, email: e.target.value }))
+                        }
+                        required
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="new-tutor-password">Password * (min 8 chars, mixed case, number &amp; symbol)</label>
+                      <div style={{ position: "relative" }}>
+                        <input
+                          id="new-tutor-password"
+                          type={showNewTutorPassword ? "text" : "password"}
+                          className="input"
+                          style={{ width: "100%", paddingRight: 40 }}
+                          placeholder="Create Cognito password"
+                          minLength={8}
+                          value={newTutorForm.password}
+                          onChange={(e) =>
+                            setNewTutorForm((prev) => ({ ...prev, password: e.target.value }))
+                          }
+                          required
+                        />
+                        <button
+                          type="button"
+                          className="btn-icon-ghost"
+                          onClick={() => setShowNewTutorPassword((prev) => !prev)}
+                          aria-label={showNewTutorPassword ? "Hide password" : "Show password"}
+                        >
+                          {showNewTutorPassword ? <EyeSlash size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="new-tutor-specialty">Teaching Specialty</label>
+                      <input
+                        id="new-tutor-specialty"
+                        className="input"
+                        placeholder="e.g. Cloud Security & DevOps"
+                        value={newTutorForm.specialty}
+                        onChange={(e) =>
+                          setNewTutorForm((prev) => ({ ...prev, specialty: e.target.value }))
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="new-tutor-mobile">Mobile Number (Optional, with country code)</label>
+                    <input
+                      id="new-tutor-mobile"
+                      type="tel"
+                      className="input"
+                      placeholder="+919876543210"
+                      value={newTutorForm.mobile_number}
+                      onChange={(e) =>
+                        setNewTutorForm((prev) => ({ ...prev, mobile_number: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  {permCourses.length > 0 && (
+                    <div className="field">
+                      <label>Assign Initial Courses</label>
+                      <div className="chip-group">
+                        {permCourses.map((c) => {
+                          const selected = newTutorForm.course_ids.includes(c.course_id);
+                          return (
+                            <button
+                              key={c.course_id}
+                              type="button"
+                              className={`chip ${selected ? "selected" : ""}`}
+                              onClick={() =>
+                                setNewTutorForm((prev) => ({
+                                  ...prev,
+                                  course_ids: selected
+                                    ? prev.course_ids.filter((id) => id !== c.course_id)
+                                    : [...prev.course_ids, c.course_id],
+                                }))
+                              }
+                            >
+                              {c.title}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="field">
+                    <label>Initial Course Permissions Scope</label>
+                    <div className="chip-group">
+                      {tutorScopesMeta.map((scope) => {
+                        const selected = newTutorForm.permissions.includes(scope.key);
+                        return (
+                          <button
+                            key={scope.key}
+                            type="button"
+                            className={`chip ${selected ? "selected" : ""}`}
+                            onClick={() =>
+                              setNewTutorForm((prev) => ({
+                                ...prev,
+                                permissions: selected
+                                  ? prev.permissions.filter((k) => k !== scope.key)
+                                  : [...prev.permissions, scope.key],
+                              }))
+                            }
+                            title={scope.description}
+                          >
+                            {scope.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={Boolean(actionProgress)}
+                  >
+                    <UserPlus size={16} /> Register New Tutor in Cognito
+                  </button>
+                </form>
+              </div>
+
+              {filteredPermTutors.length === 0 ? (
+                <div className="card">
+                  <p className="muted" style={{ margin: 0 }}>
+                    No tutors match your search.
+                  </p>
+                </div>
+              ) : (
+                filteredPermTutors.map((t) => {
+                  const assignedSet = new Set((t.course_assignments || []).map((c) => c.course_id));
+                  const unassignedCourses = permCourses.filter((c) => !assignedSet.has(c.course_id));
+                  return (
+                    <div key={t.tutor_id} className="card">
+                      <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+                        <div>
+                          <div className="row-gap" style={{ marginBottom: 8 }}>
+                            <span className={`badge ${t.active ? "badge-published" : "badge-unpublished"}`}>
+                              {t.active ? "Active Tutor" : "Blocked Tutor"}
+                            </span>
+                            <span className="badge badge-info">
+                              {(t.course_assignments || []).length} Assigned Courses
+                            </span>
+                          </div>
+                          <h3 className="card-title" style={{ margin: "4px 0" }}>
+                            {t.name}
+                          </h3>
+                          <div className="caption-2 muted">
+                            {t.email}
+                            {t.specialty ? ` · ${t.specialty}` : ""}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          className={`btn ${t.active ? "btn-danger" : "btn-success"}`}
+                          onClick={() => handleToggleTutorActive(t)}
+                          disabled={Boolean(actionProgress)}
+                        >
+                          {t.active ? (
+                            <>
+                              <Prohibit size={16} /> Block Tutor Access
+                            </>
+                          ) : (
+                            <>
+                              <LockOpen size={16} /> Activate Tutor
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                        {(t.course_assignments || []).length === 0 ? (
+                          <div className="alert alert-warning">
+                            This tutor has no assigned courses. Assign a course below to grant permissions.
+                          </div>
+                        ) : (
+                          (t.course_assignments || []).map((ca) => {
+                            const draftKey = `${t.tutor_id}::${ca.course_id}`;
+                            const currentPerms = tutorCoursePermsDraft[draftKey] || [];
+                            return (
+                              <div
+                                key={ca.course_id}
+                                className="card"
+                                style={{ background: "var(--surface-alt)", padding: 16 }}
+                              >
+                                <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+                                  <div>
+                                    <div className="body-4" style={{ fontWeight: 600 }}>
+                                      {ca.course_title}
+                                    </div>
+                                    <div className="caption-2 muted">{ca.course_id}</div>
+                                  </div>
+                                  <div className="row-gap">
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary"
+                                      onClick={() => handleSaveTutorCourseScope(t, ca.course_id)}
+                                      disabled={Boolean(actionProgress)}
+                                    >
+                                      <CheckCircle size={16} /> Save Scope
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-outline"
+                                      onClick={() => handleRemoveTutorCourse(t, ca.course_id)}
+                                      disabled={Boolean(actionProgress)}
+                                    >
+                                      <Trash size={16} /> Remove
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="chip-group">
+                                  {tutorScopesMeta.map((scope) => {
+                                    const enabled = currentPerms.includes(scope.key);
+                                    return (
+                                      <button
+                                        key={scope.key}
+                                        type="button"
+                                        className={`chip ${enabled ? "selected" : ""}`}
+                                        onClick={() =>
+                                          toggleTutorCourseScope(t.tutor_id, ca.course_id, scope.key)
+                                        }
+                                        disabled={Boolean(actionProgress)}
+                                        title={scope.description}
+                                      >
+                                        {scope.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+
+                        {unassignedCourses.length > 0 && (
+                          <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
+                            <select
+                              className="select"
+                              style={{ flex: "1 1 240px" }}
+                              value={newCourseByTutor[t.tutor_id] || ""}
+                              onChange={(e) =>
+                                setNewCourseByTutor((prev) => ({
+                                  ...prev,
+                                  [t.tutor_id]: e.target.value,
+                                }))
+                              }
+                            >
+                              <option value="">Select a course to assign scope...</option>
+                              {unassignedCourses.map((c) => (
+                                <option key={c.course_id} value={c.course_id}>
+                                  {c.title} ({c.course_id})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              onClick={() => handleAssignTutorCourse(t)}
+                              disabled={!newCourseByTutor[t.tutor_id] || Boolean(actionProgress)}
+                            >
+                              <Plus size={16} /> Assign Course
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           )}
         </div>
       ) : sectionTab === "users" ? (

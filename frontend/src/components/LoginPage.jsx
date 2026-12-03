@@ -4,9 +4,7 @@ import {
   ClipboardText,
   Eye,
   EyeSlash,
-  GraduationCap,
   Lock,
-  Shield,
   SignIn,
 } from "@phosphor-icons/react";
 import { portalApi } from "../api";
@@ -14,40 +12,18 @@ import { FloatingDotsLoader } from "./LoadingStates";
 
 const DEMO_ACCOUNTS = [
   {
-    role: "student",
-    route: "/student",
-    label: "Student Account",
-    name: "Arjun Mehta",
-    email: "arjun.intern@synergiescloud.ai",
-    password: "student123",
-    description: "Catalog, enrolled weeks, lessons, quizzes, and assignments.",
-    Icon: GraduationCap,
-  },
-  {
-    role: "tutor",
-    route: "/tutor",
-    label: "Tutor Account",
-    name: "Dr. Aarav Sharma",
-    email: "tutor.a@synergiescloud.ai",
-    password: "tutor123",
-    description: "Course schedules, lesson studio, video uploads, and grading.",
-    Icon: Shield,
-  },
-  {
     role: "approvals",
     route: "/approvals",
     label: "Approvals Reviewer",
     name: "Curriculum Lead Reviewer",
     email: "approvals@synergiescloud.ai",
     password: "approver123",
-    description: "Student enrollment requests and lesson publish approvals.",
+    description: "Manage user approvals, tutor accounts, permissions, and publish reviews.",
     Icon: ClipboardText,
   },
 ];
 
 const ROUTE_LABELS = {
-  "/student": "Student Portal",
-  "/tutor": "Tutor Dashboard",
   "/approvals": "Approvals Portal",
 };
 
@@ -66,6 +42,10 @@ export default function LoginPage({ intendedPath = "", onLoginSuccess }) {
     setSubmitting(true);
     try {
       const res = await portalApi.login(email.trim(), password);
+      if (res?.user?.role !== "approvals") {
+        setError("Only Approval Reviewer sign-in is allowed here. Students and Tutors should use the main login page.");
+        return;
+      }
       onLoginSuccess(res);
     } catch (err) {
       setError(err.message || "Invalid email or password.");
@@ -89,15 +69,15 @@ export default function LoginPage({ intendedPath = "", onLoginSuccess }) {
           </div>
           <div className="hero-content">
             <div className="hero-eyebrow">
-              <Lock size={12} /> Role-Isolated Access
+              <Lock size={12} /> Approval Reviewer Access
             </div>
             <h1 className="hero-title">
               Synergy Cloud AI
               <br />
-              Learning Workspaces
+              Approvals Console
             </h1>
             <p className="hero-sub">
-              Sign in with your assigned email and password. Each account opens only its dedicated portal route—Student Portal, Tutor Dashboard, or Approvals Queue.
+              Sign in with the Approvals Reviewer credentials to open the review queue, tutor registration, and permission manager.
             </p>
 
             <div className="login-role-list">
@@ -136,10 +116,10 @@ export default function LoginPage({ intendedPath = "", onLoginSuccess }) {
               )}
             </div>
             <h2 className="heading-5" style={{ marginBottom: 8 }}>
-              Sign in to continue
+              Sign in as Approval Reviewer
             </h2>
             <p className="body-6 muted" style={{ margin: 0 }}>
-              Enter your portal credentials or select a workspace role on the left to autofill demo access.
+              Enter reviewer credentials or select Approvals Reviewer on the left to autofill access.
             </p>
           </div>
 

@@ -7,6 +7,7 @@ import {
   EyeSlash,
   Key,
   Lock,
+  Shield,
   ShieldCheck,
   SignIn,
   UserPlus,
@@ -15,7 +16,7 @@ import { portalApi } from "../api";
 import { FloatingDotsLoader } from "./LoadingStates";
 
 export default function CognitoAuthPage({ onLoginSuccess }) {
-  const [mode, setMode] = useState("signin"); // "signin" | "signup" | "confirm"
+  const [mode, setMode] = useState("signin"); // "signin" | "signup" | "confirm" | "tutor_signin"
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [mobileNumber, setMobileNumber] = useState("");
@@ -36,6 +37,25 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
       onLoginSuccess(res);
     } catch (err) {
       setError(err.message || "Unable to sign in. Check your email and password.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTutorSignIn(e) {
+    e.preventDefault();
+    setError("");
+    setInfoMessage("");
+    setBusy(true);
+    try {
+      const res = await portalApi.cognitoTutorLogin(email.trim(), password);
+      onLoginSuccess(res);
+    } catch (err) {
+      const msg = err.message || "Unable to sign in to Tutor Studio.";
+      setError(msg);
+      if (err.status === 403 && msg.toLowerCase().includes("not verified")) {
+        setInfoMessage("Enter the verification OTP sent to your Tutor email under Verify OTP.");
+      }
     } finally {
       setBusy(false);
     }
@@ -198,6 +218,16 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 >
                   Verify OTP
                 </button>
+                <button
+                  type="button"
+                  className={`student-tab ${mode === "tutor_signin" ? "active" : ""}`}
+                  onClick={() => {
+                    setMode("tutor_signin");
+                    setError("");
+                  }}
+                >
+                  <Shield size={14} /> Tutor Login
+                </button>
               </div>
             </div>
 
@@ -206,6 +236,8 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 ? "Create your portal account"
                 : mode === "confirm"
                 ? "Verify your email address"
+                : mode === "tutor_signin"
+                ? "Tutor Studio Sign In"
                 : "Sign in to your account"}
             </h2>
             <p className="body-6 muted" style={{ margin: 0 }}>
@@ -213,6 +245,8 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 ? "We will email a verification code to validate your email."
                 : mode === "confirm"
                 ? "Enter your email and the verification OTP code sent to your inbox."
+                : mode === "tutor_signin"
+                ? "Sign in with the Tutor email ID and password configured for you on the Approvals portal."
                 : "Sign in with your verified email and password to check portal access or open courses."}
             </p>
           </div>
@@ -230,15 +264,17 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
             </div>
           )}
 
-          {mode === "signin" && (
-            <form onSubmit={handleSignIn}>
+          {(mode === "signin" || mode === "tutor_signin") && (
+            <form onSubmit={mode === "tutor_signin" ? handleTutorSignIn : handleSignIn}>
               <div className="field">
-                <label htmlFor="cognito-signin-email">Verified Email</label>
+                <label htmlFor="cognito-signin-email">
+                  {mode === "tutor_signin" ? "Tutor Login Email" : "Verified Email"}
+                </label>
                 <input
                   id="cognito-signin-email"
                   type="email"
                   className="input"
-                  placeholder="you@domain.com"
+                  placeholder={mode === "tutor_signin" ? "tutor@synergiescloud.ai" : "you@domain.com"}
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -278,7 +314,11 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 disabled={busy}
               >
                 <SignIn size={16} />
-                {busy ? "Signing in..." : "Sign In"}
+                {busy
+                  ? "Signing in..."
+                  : mode === "tutor_signin"
+                  ? "Sign In to Tutor Studio"
+                  : "Sign In"}
                 {!busy && <ArrowRight size={16} />}
               </button>
             </form>
