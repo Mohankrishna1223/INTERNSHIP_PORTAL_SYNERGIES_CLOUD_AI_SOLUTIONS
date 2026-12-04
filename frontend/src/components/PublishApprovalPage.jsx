@@ -22,10 +22,10 @@ import {
   UserPlus,
   Users,
   WarningCircle,
-  X,
   XCircle,
 } from "@phosphor-icons/react";
 import { portalApi } from "../api";
+import AndroidToast from "./AndroidToast";
 import { CircularProgressOverlay, FloatingDotsLoader } from "./LoadingStates";
 
 const APPROVAL_BADGES = {
@@ -46,7 +46,6 @@ export default function PublishApprovalPage({
     validTabs.includes(initialTab) ? initialTab : "users"
   ); // "users" | "applications" | "publish" | "permissions"
   const hasAutoFocusedRef = useRef(false);
-  const closeTimerRef = useRef(null);
   const [requests, setRequests] = useState([]);
   const [applications, setApplications] = useState([]);
   const [portalUsers, setPortalUsers] = useState([]);
@@ -91,7 +90,6 @@ export default function PublishApprovalPage({
   const [filterMode, setFilterMode] = useState("pending"); // "pending" | "all"
   const [suggestionByLesson, setSuggestionByLesson] = useState({});
   const [banner, setBanner] = useState(null);
-  const [bannerClosing, setBannerClosing] = useState(false);
   const [actionProgress, setActionProgress] = useState(null);
 
   async function loadAllApprovals() {
@@ -151,26 +149,6 @@ export default function PublishApprovalPage({
   useEffect(() => {
     loadAllApprovals();
   }, []);
-
-  useEffect(() => {
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    if (!banner) return undefined;
-    setBannerClosing(false);
-    const fadeTimer = setTimeout(() => {
-      setBannerClosing(true);
-    }, 3700);
-    const clearTimer = setTimeout(() => {
-      setBanner(null);
-      setBannerClosing(false);
-    }, 4050);
-    return () => {
-      clearTimeout(fadeTimer);
-      clearTimeout(clearTimer);
-    };
-  }, [banner]);
 
   async function handleApproveToPublish(item) {
     setBanner(null);
@@ -757,52 +735,7 @@ export default function PublishApprovalPage({
         </div>
       </div>
 
-      {banner && (
-        <div className="toast-stack" role="status" aria-live="polite">
-          <div
-            className={`android-toast toast-${
-              banner.type === "error" ? "error" : banner.type === "warning" ? "warning" : "success"
-            }${bannerClosing ? " closing" : ""}`}
-          >
-            <div className="android-toast-icon" aria-hidden="true">
-              {banner.type === "error" ? (
-                <XCircle size={20} weight="fill" />
-              ) : banner.type === "warning" ? (
-                <WarningCircle size={20} weight="fill" />
-              ) : (
-                <CheckCircle size={20} weight="fill" />
-              )}
-            </div>
-            <div className="android-toast-body">
-              <div className="android-toast-title">
-                {banner.type === "error"
-                  ? "Action Failed"
-                  : banner.type === "warning"
-                  ? "Access Updated"
-                  : "Completed"}
-              </div>
-              <div className="android-toast-text">{banner.text}</div>
-            </div>
-            <button
-              type="button"
-              className="android-toast-close"
-              aria-label="Dismiss notification"
-              onClick={() => {
-                setBannerClosing(true);
-                if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-                closeTimerRef.current = setTimeout(() => {
-                  setBanner(null);
-                  setBannerClosing(false);
-                  closeTimerRef.current = null;
-                }, 240);
-              }}
-            >
-              <X size={16} />
-            </button>
-            <div className="android-toast-progress" aria-hidden="true" />
-          </div>
-        </div>
-      )}
+      <AndroidToast banner={banner} onClear={() => setBanner(null)} />
 
       {loading ? (
         <div className="card">

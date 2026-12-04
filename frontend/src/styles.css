@@ -1051,6 +1051,14 @@ p {
   word-break: break-word;
 }
 
+.android-toast-errors {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--danger);
+}
+
 .android-toast-close {
   flex-shrink: 0;
   width: 28px;

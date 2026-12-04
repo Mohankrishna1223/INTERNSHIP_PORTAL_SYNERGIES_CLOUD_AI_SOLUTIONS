@@ -22,6 +22,7 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import { portalApi } from "../api";
+import AndroidToast from "./AndroidToast";
 import LessonPreviewModal from "./LessonPreviewModal";
 import { CircularProgressOverlay, TutorDashboardSkeleton } from "./LoadingStates";
 import { RevealSection, TaglineRevealSection } from "./PortalDesignBlocks";
@@ -985,18 +986,7 @@ export default function TutorDashboard({
           </div>
         </section>
 
-        {banner && (
-          <div className={`alert alert-${banner.type === "error" ? "error" : banner.type === "warning" ? "warning" : "success"}`}>
-            <strong>{banner.text}</strong>
-            {banner.errors?.length > 0 && (
-              <ul style={{ margin: "8px 0 0", paddingLeft: 16 }}>
-                {banner.errors.map((e, i) => (
-                  <li key={i}>{e}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
+        <AndroidToast banner={banner} onClear={() => setBanner(null)} />
 
         {activeTab === "courses" && (
           overviewLoading || curriculumLoading ? (

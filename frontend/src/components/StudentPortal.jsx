@@ -18,6 +18,7 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import { portalApi } from "../api";
+import AndroidToast from "./AndroidToast";
 import { FloatingDotsLoader, StudentPortalSkeleton } from "./LoadingStates";
 import { RevealSection, TaglineRevealSection } from "./PortalDesignBlocks";
 
@@ -436,11 +437,7 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
         </div>
       </nav>
 
-      {banner && (
-        <div className={`alert alert-${banner.type === "error" ? "error" : "success"}`}>
-          <strong>{banner.text}</strong>
-        </div>
-      )}
+      <AndroidToast banner={banner} onClear={() => setBanner(null)} />
 
       {activeTab === "catalog" && (
         catalogLoading ? (
