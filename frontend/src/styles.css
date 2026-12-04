@@ -53,6 +53,21 @@
   --shadow-hover: none;
 }
 
+/* Full-page circular light/dark wave via View Transitions API */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
 /* Dark theme STRICT B4 palette: #000000, #181818, #1F1F1F, #272727, #313131, #131209 */
 [data-theme="dark"] {
   --bg: #000000;
