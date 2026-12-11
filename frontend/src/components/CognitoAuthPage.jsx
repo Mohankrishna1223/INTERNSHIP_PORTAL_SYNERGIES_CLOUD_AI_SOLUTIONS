@@ -34,6 +34,18 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   const onLoginSuccessRef = useRef(onLoginSuccess);
   onLoginSuccessRef.current = onLoginSuccess;
 
+  function switchMode(nextMode) {
+    setMode(nextMode);
+    setError("");
+  }
+
+  const modeActions = [
+    { key: "signin", label: "Sign In", Icon: SignIn },
+    { key: "signup", label: "Sign Up", Icon: UserPlus },
+    { key: "confirm", label: "Verify OTP", Icon: Key },
+    { key: "tutor_signin", label: "Tutor Login", Icon: Shield },
+  ];
+
   useEffect(() => {
     let active = true;
     if (googleClientId) return undefined;
@@ -271,50 +283,16 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
 
         <section className="card login-card" aria-label="Portal authentication form">
           <div style={{ marginBottom: 24 }}>
-            <div className="row-between" style={{ marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
-              <span className="badge badge-info">Portal Account Auth</span>
-              <div className="student-tabs">
-                <button
-                  type="button"
-                  className={`student-tab ${mode === "signin" ? "active" : ""}`}
-                  onClick={() => {
-                    setMode("signin");
-                    setError("");
-                  }}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  className={`student-tab ${mode === "signup" ? "active" : ""}`}
-                  onClick={() => {
-                    setMode("signup");
-                    setError("");
-                  }}
-                >
-                  Sign Up
-                </button>
-                <button
-                  type="button"
-                  className={`student-tab ${mode === "confirm" ? "active" : ""}`}
-                  onClick={() => {
-                    setMode("confirm");
-                    setError("");
-                  }}
-                >
-                  Verify OTP
-                </button>
-                <button
-                  type="button"
-                  className={`student-tab ${mode === "tutor_signin" ? "active" : ""}`}
-                  onClick={() => {
-                    setMode("tutor_signin");
-                    setError("");
-                  }}
-                >
-                  <Shield size={14} /> Tutor Login
-                </button>
-              </div>
+            <div style={{ marginBottom: 12 }}>
+              <span className="badge badge-info">
+                {mode === "signup"
+                  ? "New Learner Registration"
+                  : mode === "confirm"
+                  ? "Email OTP Verification"
+                  : mode === "tutor_signin"
+                  ? "Tutor Studio Access"
+                  : "Portal Account Auth"}
+              </span>
             </div>
 
             <h2 className="heading-5" style={{ marginBottom: 8 }}>
@@ -603,6 +581,22 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
               <FloatingDotsLoader inline label="Verifying your account..." />
             </div>
           )}
+
+          <div className="auth-footer-actions">
+            {modeActions
+              .filter((item) => item.key !== mode)
+              .map(({ key, label, Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  className="auth-mini-btn"
+                  disabled={busy}
+                  onClick={() => switchMode(key)}
+                >
+                  <Icon size={13} /> {label}
+                </button>
+              ))}
+          </div>
         </section>
       </div>
     </div>

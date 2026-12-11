@@ -1829,6 +1829,44 @@ p {
   padding: var(--sp-300);
 }
 
+.auth-footer-actions {
+  margin-top: var(--sp-200);
+  padding-top: var(--sp-100);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.auth-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 200ms var(--ease-curve), color 200ms var(--ease-curve), border-color 200ms var(--ease-curve);
+}
+
+.auth-mini-btn:hover:not(:disabled) {
+  background: var(--elevated);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.auth-mini-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .login-role-list {
   display: flex;
   flex-direction: column;
