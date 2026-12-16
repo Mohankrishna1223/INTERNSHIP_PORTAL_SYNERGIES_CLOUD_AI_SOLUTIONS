@@ -1,3 +1,4 @@
+import WorkspaceArt from "./WorkspaceArt";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowsClockwise,
@@ -25,7 +26,7 @@ import { portalApi } from "../api";
 import AndroidToast from "./AndroidToast";
 import LessonPreviewModal from "./LessonPreviewModal";
 import { CircularProgressOverlay, TutorDashboardSkeleton } from "./LoadingStates";
-import { RevealSection, TaglineRevealSection } from "./PortalDesignBlocks";
+
 
 const SUBMISSION_FORMAT_OPTIONS = ["PDF", "DOCX", "ZIP", "GitHub URL"];
 
@@ -919,57 +920,13 @@ export default function TutorDashboard({
       </aside>
 
       <main className="main-area">
-        <section className="hero-banner">
-          <div className="hero-watermark" aria-hidden="true">
-            <img src="/logo.png" alt="" className="hero-watermark-img" />
+        <section className="study-panel dashboard-panel tutor-panel">
+          <div className="study-copy">
+            <span>Tutor studio · {overview?.tutor?.name}</span>
+            <h1>{activeTab === "studio" ? "Lesson editor" : activeTab === "courses" ? "Course schedule" : "Review student work"}</h1>
+            <p>{activeTab === "studio" ? "Add materials and an assignment, then request approval." : activeTab === "courses" ? "Choose a week and day to edit a lesson." : "Check progress and grade submitted labs."}</p>
           </div>
-          <div className="hero-content">
-            <div className="hero-eyebrow">
-              {overview?.tutor?.name || "Tutor Studio"} · {overview?.tutor?.specialty || "Course Author"}
-            </div>
-            <h1 className="hero-title">
-              {activeTab === "studio" ? (
-                <>
-                  Lesson Authoring
-                  <br />
-                  and Publish Studio
-                </>
-              ) : activeTab === "courses" ? (
-                <>
-                  Assigned Courses
-                  <br />
-                  and Week Schedule
-                </>
-              ) : (
-                <>
-                  Learner Progress
-                  <br />
-                  and Lab Grading
-                </>
-              )}
-            </h1>
-            <p className="hero-sub">
-              {activeTab === "studio" ? (
-                <>
-                  Pick a day, add lesson details and assignment,
-                  <br />
-                  then request publish approval.
-                </>
-              ) : activeTab === "courses" ? (
-                <>
-                  Select a course track or open any week
-                  <br />
-                  and day slot to author content.
-                </>
-              ) : (
-                <>
-                  Track cohort completion rates
-                  <br />
-                  and grade submitted lab work.
-                </>
-              )}
-            </p>
-          </div>
+          <WorkspaceArt role="tutor" />
           <div className="hero-metrics">
             <div className="hero-pill-stat">
               <strong>{overview?.stats?.assigned_courses ?? 0}</strong>
@@ -2040,16 +1997,6 @@ export default function TutorDashboard({
           )
         )}
 
-        <RevealSection>
-          <TaglineRevealSection
-            kicker="Controlled Cohort Publishing"
-            lines={[
-              "Draft lessons privately",
-              "release verified training only after review.",
-            ]}
-            reducedMotion={Boolean(userSettings.reducedMotion)}
-          />
-        </RevealSection>
       </main>
 
       {actionProgress && (

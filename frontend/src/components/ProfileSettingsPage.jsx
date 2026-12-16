@@ -1,3 +1,4 @@
+import AndroidToast from "./AndroidToast";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowCounterClockwise,
@@ -89,11 +90,11 @@ export default function ProfileSettingsPage({
   token = "",
   authUser = null,
   baseProfile,
-  theme,
-  onToggleTheme,
+
   onProfileSaved,
   onBack,
 }) {
+  const [panel, setPanel] = useState("Profile");
   const [form, setForm] = useState(() => loadUserProfileState(userId, role, baseProfile));
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
@@ -183,39 +184,12 @@ export default function ProfileSettingsPage({
     }
   }
 
-  async function handleReset() {
-    const reset = {
-      name: baseProfile.name || "",
-      email: baseProfile.email || "",
-      mobileNumber: baseProfile.mobile_number || "",
-      specialty: baseProfile.specialty || "",
-      portfolioUrl: baseProfile.portfolio_url || "",
-      resumeDriveUrl: baseProfile.resume_drive_url || "",
-      bio: baseProfile.bio || "",
-      settings: getDefaultUserSettings(role),
-    };
-    setForm(reset);
-    localStorage.setItem(`synergy_profile_${role}_${userId}`, JSON.stringify(reset));
-    if (token) {
-      try {
-        const res = await portalApi.updateMyProfile(token, {
-          name: reset.name,
-          email: reset.email,
-          mobile_number: reset.mobileNumber,
-          specialty: reset.specialty,
-          portfolio_url: reset.portfolioUrl,
-          resume_drive_url: reset.resumeDriveUrl,
-          bio: reset.bio,
-          settings: reset.settings,
-        });
-        onProfileSaved?.(reset, res);
-      } catch {
-        onProfileSaved?.(reset);
-      }
-    } else {
-      onProfileSaved?.(reset);
-    }
-    setBanner({ type: "success", text: "Preferences reset to defaults." });
+  function handleReset() {
+    setForm(previous => ({...previous, settings: {
+      ...previous.settings, ...getDefaultUserSettings(role),
+      autoFillApplication: previous.settings.autoFillApplication
+    }}));
+    setBanner({type: "info", text: "Defaults restored. Save changes to apply them."});
   }
 
   async function handlePasswordUpdate(e) {
@@ -297,7 +271,7 @@ export default function ProfileSettingsPage({
   }
 
   return (
-    <div className="student-shell reveal-up">
+    <div className="student-shell account-page">
       <div className="card">
         <div className="row-between" style={{ gap: 16, flexWrap: "wrap" }}>
           <div className="row-gap" style={{ gap: 16, flexWrap: "wrap" }}>
@@ -369,18 +343,19 @@ export default function ProfileSettingsPage({
         </div>
       </div>
 
-      {banner && (
-        <div className={`alert alert-${banner.type === "error" ? "error" : "success"}`}>
-          <strong>{banner.text}</strong>
-        </div>
-      )}
-
-      <form onSubmit={handleSave} className="grid-2">
-        <div className="card">
+      <AndroidToast banner={banner || pwdBanner} onClear={() => { setBanner(null); setPwdBanner(null); }} />
+      <nav className="account-tabs" aria-label="Account">
+        {["Profile", "Preferences", ...(isVerifiedAccount ? ["Security"] : [])].map(label => (
+          <button type="button" key={label} aria-pressed={panel === label}
+            onClick={() => { setPanel(label); setBanner(null); setPwdBanner(null); }}>{label}</button>
+        ))}
+      </nav>
+      <form onSubmit={handleSave} hidden={panel === "Security"}>
+        <div className="card" hidden={panel !== "Profile"}>
           <div className="card-header">
             <div className="row-gap">
               <User size={18} color="var(--brand)" />
-              <h2 className="card-title">Individual Profile</h2>
+              <h2 className="card-title">Profile details</h2>
             </div>
           </div>
 
@@ -439,7 +414,7 @@ export default function ProfileSettingsPage({
               </div>
               {baseProfile.assigned_course_ids?.length > 0 && (
                 <div className="field">
-                  <label>Assigned Courses (Course-Level RBAC)</label>
+                  <label>Assigned courses</label>
                   <div className="chip-group">
                     {baseProfile.assigned_course_ids.map((cid) => (
                       <span key={cid} className="badge badge-info">
@@ -494,79 +469,6 @@ export default function ProfileSettingsPage({
                   onChange={(e) => setForm({ ...form, bio: e.target.value })}
                 />
               </div>
-            </>
-          )}
-        </div>
-
-        <div className="card">
-          <div className="card-header">
-            <div className="row-gap">
-              <SlidersHorizontal size={18} color="var(--brand)" />
-              <h2 className="card-title">Portal & Workspace Settings</h2>
-            </div>
-          </div>
-
-          <div className="settings-toggle-row">
-            <div>
-              <div className="row-gap">
-                {theme === "light" ? <Sun size={16} color="var(--warning)" /> : <Moon size={16} color="var(--brand)" />}
-                <strong className="body-4">Appearance Mode ({theme === "light" ? "Daylight" : "Night Dark"})</strong>
-              </div>
-              <div className="muted">Switch between crisp Daylight and Night Dark mode.</div>
-            </div>
-            <button type="button" className="btn btn-outline" onClick={onToggleTheme}>
-              {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-              {theme === "light" ? "Switch to Dark" : "Switch to Daylight"}
-            </button>
-          </div>
-
-          <div className="settings-toggle-row">
-            <div>
-              <div className="row-gap">
-                <Sparkle size={16} color="var(--brand)" />
-                <strong className="body-4">Reduce Scroll & Transition Motion</strong>
-              </div>
-              <div className="muted">Keep interface transitions calm and immediate for distraction free focus.</div>
-            </div>
-            <input
-              type="checkbox"
-              checked={Boolean(form.settings.reducedMotion)}
-              onChange={(e) => updateSetting("reducedMotion", e.target.checked)}
-            />
-          </div>
-
-          {role === "student" ? (
-            <>
-              <div className="settings-toggle-row">
-                <div>
-                  <div className="row-gap">
-                    <Bell size={16} color="var(--success)" />
-                    <strong className="body-4">Deadline & Unlock Reminders</strong>
-                  </div>
-                  <div className="muted">Highlight upcoming assignment due dates and newly unlocked days.</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={Boolean(form.settings.deadlineReminders)}
-                  onChange={(e) => updateSetting("deadlineReminders", e.target.checked)}
-                />
-              </div>
-
-              <div className="settings-toggle-row">
-                <div>
-                  <div className="row-gap">
-                    <CheckCircle size={16} color="var(--brand)" />
-                    <strong className="body-4">Weekly Learning Progress Digest</strong>
-                  </div>
-                  <div className="muted">Receive summaries of completed days, quizzes, and pending submissions.</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={form.settings.weeklyProgressDigest !== false}
-                  onChange={(e) => updateSetting("weeklyProgressDigest", e.target.checked)}
-                />
-              </div>
-
               <div className="settings-toggle-row">
                 <div>
                   <div className="row-gap">
@@ -577,11 +479,39 @@ export default function ProfileSettingsPage({
                 </div>
                 <input
                   type="checkbox"
-                  checked={form.settings.autoFillApplication !== false}
+                  aria-label="Auto-fill application links" checked={form.settings.autoFillApplication !== false}
                   onChange={(e) => updateSetting("autoFillApplication", e.target.checked)}
                 />
               </div>
+            </>
+          )}
+        </div>
 
+        <div className="card" hidden={panel !== "Preferences"}>
+          <div className="card-header">
+            <div className="row-gap">
+              <SlidersHorizontal size={18} color="var(--brand)" />
+              <h2 className="card-title">{role === "student" ? "Lessons and submissions" : "Teaching preferences"}</h2>
+            </div>
+          </div>
+
+          <div className="settings-toggle-row">
+            <div>
+              <div className="row-gap">
+                <Sparkle size={16} color="var(--brand)" />
+                <strong className="body-4">Reduce motion</strong>
+              </div>
+              <div className="muted">Limit animation across your workspace.</div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Reduce motion" checked={Boolean(form.settings.reducedMotion)}
+              onChange={(e) => updateSetting("reducedMotion", e.target.checked)}
+            />
+          </div>
+
+          {role === "student" ? (
+            <>
               <div className="form-grid" style={{ marginTop: 12 }}>
                 <div className="field">
                   <label>Default Submission Format</label>
@@ -626,21 +556,6 @@ export default function ProfileSettingsPage({
             </>
           ) : (
             <>
-              <div className="settings-toggle-row">
-                <div>
-                  <div className="row-gap">
-                    <CheckCircle size={16} color="var(--success)" />
-                    <strong className="body-4">Submission & Review Alerts</strong>
-                  </div>
-                  <div className="muted">Show pending student review counts prominently on overview.</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={Boolean(form.settings.emailAlerts)}
-                  onChange={(e) => updateSetting("emailAlerts", e.target.checked)}
-                />
-              </div>
-
               <div className="field" style={{ marginTop: 12 }}>
                 <label>Default Allowed Submission Formats (New Assignments)</label>
                 <div className="chip-group">
@@ -691,23 +606,23 @@ export default function ProfileSettingsPage({
             </>
           )}
 
+        </div>
           <div className="row-between" style={{ marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
-            <button type="button" className="btn btn-outline" onClick={handleReset} disabled={busy}>
+            <button hidden={panel !== "Preferences"} type="button" className="btn btn-outline" onClick={handleReset} disabled={busy}>
               <ArrowCounterClockwise size={16} /> Reset Defaults
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              <FloppyDisk size={16} /> {busy ? "Saving..." : "Save Profile & Settings"}
+              <FloppyDisk size={16} /> {busy ? "Saving..." : "Save changes"}
             </button>
           </div>
-        </div>
       </form>
 
-      {isVerifiedAccount && (
+      {isVerifiedAccount && panel === "Security" && (
         <div className="card" style={{ marginTop: 24 }}>
           <div className="card-header">
             <div className="row-gap">
               <Lock size={18} color="var(--brand)" />
-              <h2 className="card-title">Account Security & Password</h2>
+              <h2 className="card-title">Change password</h2>
             </div>
             <div className="row-gap">
               <span className="badge badge-published">
@@ -718,15 +633,6 @@ export default function ProfileSettingsPage({
               </span>
             </div>
           </div>
-
-          {pwdBanner && (
-            <div
-              className={`alert alert-${pwdBanner.type === "error" ? "error" : "success"}`}
-              style={{ marginBottom: 16 }}
-            >
-              <strong>{pwdBanner.text}</strong>
-            </div>
-          )}
 
           <form onSubmit={handlePasswordUpdate}>
             <div className="form-grid">

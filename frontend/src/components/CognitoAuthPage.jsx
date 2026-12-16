@@ -1,14 +1,13 @@
+import BrandIntro from "./BrandIntro";
+import WorkspaceArt from "./WorkspaceArt";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   CheckCircle,
-  EnvelopeSimple,
   Eye,
   EyeSlash,
   Key,
-  Lock,
   Shield,
-  ShieldCheck,
   SignIn,
   UserPlus,
 } from "@phosphor-icons/react";
@@ -34,7 +33,16 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   const onLoginSuccessRef = useRef(onLoginSuccess);
   onLoginSuccessRef.current = onLoginSuccess;
 
+  const [approver, setApprover] = useState(false);
+  const signingIn = mode === "signin" || mode === "tutor_signin";
+  const role = mode === "tutor_signin" ? "tutor" : mode === "signin" && approver ? "reviewer" : "student";
+
   function switchMode(nextMode) {
+    setPassword("");
+    setShowPassword(false);
+    setApprover(nextMode === "reviewer");
+    if (nextMode === "reviewer") nextMode = "signin";
+    setInfoMessage("");
     setMode(nextMode);
     setError("");
   }
@@ -42,8 +50,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   const modeActions = [
     { key: "signin", label: "Sign In", Icon: SignIn },
     { key: "signup", label: "Sign Up", Icon: UserPlus },
-    { key: "confirm", label: "Verify OTP", Icon: Key },
-    { key: "tutor_signin", label: "Tutor Login", Icon: Shield },
+
   ];
 
   useEffect(() => {
@@ -125,6 +132,13 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
     };
   }, [googleClientId, mode]);
 
+  function needsVerification(err) {
+    if (err.code !== "USER_NOT_CONFIRMED" && !(err.status === 403 && /not verified/i.test(err.message))) return false;
+    setMode("confirm");
+    setInfoMessage("Check your inbox for a verification code or request a new one below.");
+    return true;
+  }
+
   async function handleSignIn(e) {
     e.preventDefault();
     setError("");
@@ -134,6 +148,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
       const res = await portalApi.cognitoLogin(email.trim(), password);
       onLoginSuccess(res);
     } catch (err) {
+      if (needsVerification(err)) return;
       setError(err.message || "Unable to sign in. Check your email and password.");
     } finally {
       setBusy(false);
@@ -149,11 +164,8 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
       const res = await portalApi.cognitoTutorLogin(email.trim(), password);
       onLoginSuccess(res);
     } catch (err) {
-      const msg = err.message || "Unable to sign in to Tutor Studio.";
-      setError(msg);
-      if (err.status === 403 && msg.toLowerCase().includes("not verified")) {
-        setInfoMessage("Enter the verification OTP sent to your Tutor email under Verify OTP.");
-      }
+      if (needsVerification(err)) return;
+      setError(err.message || "Unable to sign in to Tutor Studio.");
     } finally {
       setBusy(false);
     }
@@ -223,95 +235,46 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
 
   return (
     <div className="login-shell">
-      <div className="login-grid">
-        <section className="hero-banner login-hero" aria-label="Portal account verification flow">
-          <div className="hero-watermark" aria-hidden="true">
-            <img src="/logo.png" alt="" className="hero-watermark-img" />
+      <BrandIntro />
+      <div className="login-grid" data-mode={mode} data-role={role}>
+        <section className="study-panel">
+          <div className="study-copy" key={role+mode}>
+            <span>Synergy Cloud AI Solutions</span>
+            <h1>{role === "reviewer" ? <>Review<br/><em>requests.</em></> : mode === "tutor_signin" ? <>Guide your<br/><em>learners.</em></> : <>Build skills.<br/><em>Ship real projects.</em></>}</h1>
+            <p>{role === "reviewer" ? "Manage portal access, course enrollment and lesson publishing." : mode === "tutor_signin" ? "Plan lessons and review student work in Tutor Studio."
+              : mode === "signup" || mode === "confirm" ? "Verify your email, then wait for reviewer approval before applying for internships."
+              : "Explore internships, practice with daily lessons and submit your weekly labs."}</p>
           </div>
-          <div className="hero-content">
-            <div className="hero-eyebrow">
-              <ShieldCheck size={12} /> Verified Learning Portal
-            </div>
-            <h1 className="hero-title">
-              Verify Email &
-              <br />
-              Unlock Portal Access
-            </h1>
-            <p className="hero-sub">
-              Every learner must create an account, validate their email via OTP, and receive Reviewer approval on the Approvals portal before enrolling in internships.
-            </p>
-
-            <div className="login-role-list">
-              <div className="login-role-card" style={{ cursor: "default" }}>
-                <div className="row-between" style={{ marginBottom: 4 }}>
-                  <span className="row-gap body-4">
-                    <UserPlus size={16} /> 1. Create Portal Account
-                  </span>
-                  <span className="badge badge-info">Step 1</span>
-                </div>
-                <div className="caption-2 muted">
-                  Register with your full name, valid email address, and a strong password.
-                </div>
-              </div>
-
-              <div className="login-role-card" style={{ cursor: "default" }}>
-                <div className="row-between" style={{ marginBottom: 4 }}>
-                  <span className="row-gap body-4">
-                    <EnvelopeSimple size={16} /> 2. Email OTP Validation
-                  </span>
-                  <span className="badge badge-info">Step 2</span>
-                </div>
-                <div className="caption-2 muted">
-                  Confirm the 6-digit verification code sent to your inbox.
-                </div>
-              </div>
-
-              <div className="login-role-card" style={{ cursor: "default" }}>
-                <div className="row-between" style={{ marginBottom: 4 }}>
-                  <span className="row-gap body-4">
-                    <Lock size={16} /> 3. Reviewer Portal Approval
-                  </span>
-                  <span className="badge badge-ready_to_publish">Step 3</span>
-                </div>
-                <div className="caption-2 muted">
-                  Internship applications stay locked until an Approval Reviewer activates your portal access.
-                </div>
-              </div>
-            </div>
-          </div>
+          <WorkspaceArt key={role} role={role} />
         </section>
 
         <section className="card login-card" aria-label="Portal authentication form">
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ marginBottom: 12 }}>
-              <span className="badge badge-info">
-                {mode === "signup"
-                  ? "New Learner Registration"
-                  : mode === "confirm"
-                  ? "Email OTP Verification"
-                  : mode === "tutor_signin"
-                  ? "Tutor Studio Access"
-                  : "Portal Account Auth"}
-              </span>
-            </div>
-
+          {signingIn && <div className="account-tabs" role="group" aria-label="Sign in as">
+            {["student","tutor","reviewer"].map(item => (
+              <button key={item} type="button" disabled={busy} aria-pressed={role === item}
+                onClick={() => switchMode(item === "tutor" ? "tutor_signin" : item === "student" ? "signin" : "reviewer")}>
+                {{student:"Student", tutor:"Tutor", reviewer:"Approver"}[item]}
+              </button>
+            ))}
+          </div>}
+          <div key={role+mode} className="form-intro">
             <h2 className="heading-5" style={{ marginBottom: 8 }}>
               {mode === "signup"
                 ? "Create your portal account"
                 : mode === "confirm"
                 ? "Verify your email address"
                 : mode === "tutor_signin"
-                ? "Tutor Studio Sign In"
-                : "Sign in to your account"}
+                ? "Tutor sign in"
+                : role === "reviewer" ? "Approver sign in" : "Welcome back"}
             </h2>
             <p className="body-6 muted" style={{ margin: 0 }}>
               {mode === "signup"
                 ? "We will email a verification code to validate your email."
                 : mode === "confirm"
-                ? "Enter your email and the verification OTP code sent to your inbox."
+                ? "Enter the six-digit code we sent to your email."
                 : mode === "tutor_signin"
-                ? "Sign in with the Tutor email ID and password configured for you on the Approvals portal."
-                : "Sign in with your verified Cognito email and password for Learner or Approval Reviewer access."}
+                ? "Use the email and password assigned to your tutor account."
+                : "Sign in with your verified email."}
             </p>
           </div>
 
@@ -377,11 +340,10 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 style={{ width: "100%", justifyContent: "center" }}
                 disabled={busy}
               >
-                <SignIn size={16} />
                 {busy
                   ? "Signing in..."
                   : mode === "tutor_signin"
-                  ? "Sign In to Tutor Studio"
+                  ? "Sign in to Tutor Studio"
                   : "Sign In"}
                 {!busy && <ArrowRight size={16} />}
               </button>
@@ -521,7 +483,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 disabled={busy}
               >
                 <UserPlus size={16} />
-                {busy ? "Sending Verification Email..." : "Create Account & Send OTP"}
+                {busy ? "Sending Verification Email..." : "Create account"}
               </button>
             </form>
           )}
@@ -545,6 +507,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 <label htmlFor="cognito-confirm-code">6-Digit Email Verification Code</label>
                 <input
                   id="cognito-confirm-code"
+                  autoFocus inputMode="numeric" autoComplete="one-time-code"
                   className="input"
                   placeholder="123456"
                   value={otpCode}
@@ -582,7 +545,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
             </div>
           )}
 
-          <div className="auth-footer-actions">
+          {(!signingIn || role === "student") && <div className="auth-footer-actions">
             {modeActions
               .filter((item) => item.key !== mode)
               .map(({ key, label, Icon }) => (
@@ -596,7 +559,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                   <Icon size={13} /> {label}
                 </button>
               ))}
-          </div>
+          </div>}
         </section>
       </div>
     </div>

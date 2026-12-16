@@ -19,6 +19,7 @@ async function request(path, options = {}) {
         : detail?.message || (Array.isArray(detail?.errors) ? detail.errors.join(" ") : `Request failed (${res.status})`);
     const err = new Error(message);
     err.status = res.status;
+    err.code = detail?.code;
     err.errors = detail?.errors || [];
     throw err;
   }

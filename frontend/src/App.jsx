@@ -1,3 +1,4 @@
+import { GlassReveal } from "./components/BrandIntro";
 import React, { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -84,7 +85,7 @@ export default function App() {
   const [accessBanner, setAccessBanner] = useState(null);
   const [showProfilePage, setShowProfilePage] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("synergy_theme") || "light");
-  const [settingsVersion, setSettingsVersion] = useState(0);
+
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -222,12 +223,20 @@ export default function App() {
     }
   }, [authUser, expectedRoute, routePath, verifyingSession]);
 
+  const [showGlass, setShowGlass] = useState(false);
+  useEffect(() => {
+    if (!showGlass) return;
+    const timeout = setTimeout(() => setShowGlass(false), 1000);
+    return () => clearTimeout(timeout);
+  }, [showGlass]);
+
   function handleLoginSuccess(loginResponse) {
     const nextSession = {
       token: loginResponse.token,
       user: loginResponse.user,
     };
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession));
+    setShowGlass(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     setAuthSession(nextSession);
     setShowProfilePage(false);
     setIntendedPath("");
@@ -239,6 +248,7 @@ export default function App() {
   }
 
   function handleLogout() {
+    setShowGlass(false);
     localStorage.removeItem(AUTH_STORAGE_KEY);
     setAuthSession(null);
     setShowProfilePage(false);
@@ -322,7 +332,7 @@ export default function App() {
       localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedSession));
       setAuthSession(updatedSession);
     }
-    setSettingsVersion((v) => v + 1);
+
   }
 
   const activeUserId = authUser?.user_id || "";
@@ -364,7 +374,7 @@ export default function App() {
   const RoleIcon = roleMeta?.Icon || Shield;
 
   return (
-    <div>
+    <div data-calm={Boolean(activeUserState?.settings?.reducedMotion)}>
       <a href="#main-content" className="skip-link">
         Skip to main content
       </a>
@@ -420,7 +430,7 @@ export default function App() {
                       borderColor: showProfilePage ? "var(--brand)" : undefined,
                     }}
                     onClick={() => setShowProfilePage((prev) => !prev)}
-                    title="View Profile & Settings"
+                    title="View Account"
                   >
                     {authUser?.avatar_url ? (
                       <span className="profile-avatar-sm">
@@ -429,7 +439,7 @@ export default function App() {
                     ) : (
                       <UserCircle size={16} />
                     )}{" "}
-                    Profile & Settings
+                    Account
                   </button>
                 )}
 
@@ -511,7 +521,7 @@ export default function App() {
                     setMobileMenuOpen(false);
                   }}
                 >
-                  <UserCircle size={18} /> Profile & Settings
+                  <UserCircle size={18} /> Account
                 </button>
               )}
 
@@ -661,14 +671,12 @@ export default function App() {
           </div>
         ) : showProfilePage && (activeRole === "student" || activeRole === "tutor") ? (
           <ProfileSettingsPage
-            key={`${activeRole}-${activeUserId}-${settingsVersion}`}
+            key={`${activeRole}-${activeUserId}`}
             role={activeRole}
             userId={activeUserId}
             token={authSession?.token || ""}
             authUser={authUser}
             baseProfile={activeBaseProfile}
-            theme={theme}
-            onToggleTheme={handleToggleTheme}
             onProfileSaved={handleProfileSaved}
             onBack={() => setShowProfilePage(false)}
           />
@@ -690,6 +698,7 @@ export default function App() {
         )}
       </main>
 
+      {showGlass && authUser && !activeUserState.settings?.reducedMotion && <GlassReveal />}
       <PortalFooter />
     </div>
   );

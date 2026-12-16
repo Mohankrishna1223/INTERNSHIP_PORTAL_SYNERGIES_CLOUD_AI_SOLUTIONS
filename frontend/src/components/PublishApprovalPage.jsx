@@ -1,3 +1,4 @@
+import WorkspaceArt from "./WorkspaceArt";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowSquareOut,
@@ -655,25 +656,17 @@ export default function PublishApprovalPage({
     .sort((a, b) => Number(Boolean(b.email_verified)) - Number(Boolean(a.email_verified)));
 
   return (
-    <div className="student-shell reveal-up">
+    <div className="student-shell review-page">
+      <section className="study-panel dashboard-panel review-panel">
+        <div className="study-copy">
+          <span>Approval center</span>
+          <h1>{publishPendingCount + appPendingCount + userPendingCount} pending requests</h1>
+          <p>Review access, enrollment and lesson submissions.</p>
+        </div>
+        <WorkspaceArt role="reviewer" />
+      </section>
       <div className="card">
         <div className="row-between" style={{ gap: 16 }}>
-          <div>
-            <div className="row-gap" style={{ marginBottom: 8 }}>
-              <span className="badge badge-info">
-                <ClipboardText size={14} /> Approval Center
-              </span>
-              <span className="badge badge-ready_to_publish">
-                {publishPendingCount + appPendingCount + userPendingCount} Pending Total
-              </span>
-            </div>
-            <h1 className="heading-5" style={{ marginTop: 4, marginBottom: 4 }}>
-              Approvals Queue
-            </h1>
-            <p className="muted" style={{ margin: 0 }}>
-              Approve verified learner registrations, student course enrollments, and Ready to Publish lessons.
-            </p>
-          </div>
           <div className="row-gap" style={{ flexWrap: "wrap" }}>
             <div className="student-tabs">
               <button

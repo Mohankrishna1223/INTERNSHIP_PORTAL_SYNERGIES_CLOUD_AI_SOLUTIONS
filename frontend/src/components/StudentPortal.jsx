@@ -1,3 +1,4 @@
+import LearningArt from "./LearningArt";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
@@ -20,11 +21,11 @@ import {
 import { portalApi } from "../api";
 import AndroidToast from "./AndroidToast";
 import { FloatingDotsLoader, StudentPortalSkeleton } from "./LoadingStates";
-import { RevealSection, TaglineRevealSection } from "./PortalDesignBlocks";
+
 
 export default function StudentPortal({ student, userSettings = {}, onApprovalQueueChanged }) {
   const [activeTab, setActiveTab] = useState("catalog"); // "catalog" | "learn" | "progress"
-  const [catalogView, setCatalogView] = useState("live"); // "live" | "coming_soon"
+  const [catalogView, setCatalogView] = useState("live");
   const [lessonTab, setLessonTab] = useState("video"); // "video" | "materials" | "assignment"
   const [courses, setCourses] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -333,7 +334,19 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
     [courses]
   );
 
-  const visibleCatalogBase = catalogView === "live" ? liveCourses : comingSoonCourses;
+  const myCourses = useMemo(
+    () => courses.filter(course => enrolledCourseIds.has(course.course_id)),
+    [courses, enrolledCourseIds]
+  );
+  const visibleCatalogBase = catalogView === "mine" ? myCourses
+    : catalogView === "live" ? liveCourses : comingSoonCourses;
+
+  function showCatalog(view) {
+    setCatalogView(view);
+    setSearchQuery("");
+    setSelectedCategory("All");
+    setActiveTab("catalog");
+  }
 
   const categories = useMemo(() => {
     const unique = Array.from(new Set(visibleCatalogBase.map((c) => c.category).filter(Boolean)));
@@ -355,85 +368,46 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
 
   return (
     <div className="student-shell reveal-up">
-      <section className="hero-banner">
-        <div className="hero-watermark" aria-hidden="true">
-          <img src="/logo.png" alt="" className="hero-watermark-img" />
-        </div>
-        <div className="hero-content">
-          <div className="hero-eyebrow">Synergy Cloud AI Solutions · Student Portal</div>
-          <h1 className="hero-title">
-            Welcome back,
-            <br />
-            {student.student_name}
-          </h1>
-          <p className="hero-sub">
-            Apply for an internship track below,
-            <br />
-            complete daily lessons, and submit your weekly labs.
-          </p>
-        </div>
-        <div className="hero-metrics">
-          <button
-            type="button"
-            className="hero-pill-stat"
-            onClick={() => {
-              setCatalogView("live");
-              setActiveTab("catalog");
-            }}
-          >
-            <strong>{liveCourses.length}</strong>
-            <span>Live Internships</span>
-          </button>
-          <button
-            type="button"
-            className="hero-pill-stat"
-            onClick={() => {
-              if (activeTab !== "learn") {
-                setActiveTab("catalog");
-              }
-            }}
-          >
-            <strong>
-              {activeTab === "learn"
-                ? `${curriculum?.completion_percent ?? 0}%`
-                : courses.reduce((sum, c) => sum + (c.published_lesson_count || 0), 0)}
-            </strong>
-            <span>{activeTab === "learn" ? "Course Progress" : "Live Lessons"}</span>
-          </button>
-          <button
-            type="button"
-            className="hero-pill-stat"
-            onClick={() => setActiveTab("progress")}
-          >
-            <strong>{enrolledCourseIds.size}</strong>
-            <span>Enrolled</span>
-          </button>
-          <button
-            type="button"
-            className="hero-pill-stat"
-            onClick={() => setActiveTab("progress")}
-          >
-            <strong>{submissions.length}</strong>
-            <span>Submissions</span>
-          </button>
-        </div>
-      </section>
+      {activeTab === "catalog" && (
+        <section className="study-panel dashboard-panel">
+          <div className="study-copy">
+            <span>Student workspace</span>
+            <h1>Welcome back, {student.student_name}</h1>
+            <p>{myCourses.length ? "Open an enrolled course to continue your lessons and labs."
+              : "Find a track that fits your goals and apply for an internship."}</p>
+          </div>
+          <LearningArt />
+          <div className="hero-metrics">
+            <button className="hero-pill-stat" onClick={() => showCatalog("live")}>
+              <strong>{liveCourses.length}</strong><span>Live internships</span>
+            </button>
+            <button className="hero-pill-stat" onClick={() => showCatalog("mine")}>
+              <strong>{myCourses.length}</strong><span>My courses</span>
+            </button>
+            <button className="hero-pill-stat" onClick={() => setActiveTab("progress")}>
+              <strong>{submissions.length}</strong><span>Submissions</span>
+            </button>
+          </div>
+        </section>
+      )}
 
-      <nav className="student-nav-bar" aria-label="Student Navigation">
+      <nav className="student-nav-bar" aria-label="Student navigation">
         <div className="student-tabs">
-          <button
-            className={`student-tab ${activeTab === "catalog" || activeTab === "learn" ? "active" : ""}`}
-            onClick={() => setActiveTab("catalog")}
-          >
-            <BookOpen size={16} /> 1. Internship Catalog
-          </button>
-          <button
-            type="button"
-            className={`student-tab ${activeTab === "progress" ? "active" : ""}`}
-            onClick={() => setActiveTab("progress")}
-          >
-            <Trophy size={16} /> 2. Progress & Submissions
-          </button>
+          {[
+            ["live", "Explore", MagnifyingGlass],
+            ["mine", "My courses", BookOpen],
+            ["progress", "Progress", Trophy],
+          ].map(([view, label, Icon]) => {
+            const current = activeTab === "learn" ? "mine" : activeTab === "progress" ? "progress"
+              : catalogView === "mine" ? "mine" : "live";
+            return (
+              <button key={view} aria-current={current === view ? "page" : undefined}
+                className={`student-tab ${current === view ? "active" : ""}`}
+                onClick={() => view === "progress" ? setActiveTab("progress") : showCatalog(view)}>
+                <Icon size={18} /> {label}
+              </button>
+            );
+          })}
         </div>
       </nav>
 
@@ -449,9 +423,10 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
           </div>
         ) : (
           <>
-            <div className="card" style={{ padding: "16px 24px" }}>
+            <div className="card catalog-tools">
+              <h2>{catalogView === "mine" ? "My courses" : "Explore internships"}</h2>
               <div className="row-between" style={{ marginBottom: 12 }}>
-                <div className="student-tabs">
+                {catalogView !== "mine" && <div className="student-tabs">
                   <button
                     type="button"
                     className={`student-tab ${catalogView === "live" ? "active" : ""}`}
@@ -472,8 +447,8 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                   >
                     Coming Soon ({comingSoonCourses.length})
                   </button>
-                </div>
-                <div style={{ position: "relative", minWidth: 240 }}>
+                </div>}
+                <div style={{ position: "relative", minWidth: 0, width: "min(100%, 300px)" }}>
                   <MagnifyingGlass
                     size={16}
                     color="var(--muted)"
@@ -482,6 +457,7 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                   <input
                     className="input"
                     style={{ paddingLeft: 32 }}
+                    aria-label="Search internship tracks"
                     placeholder="Search internship tracks..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -508,11 +484,19 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
               <div className="card">
                 <div className="row-between">
                   <p className="muted" style={{ margin: 0 }}>
-                    {catalogView === "live"
+                    {visibleCatalogBase.length ? "No tracks match your search and filters." : catalogView === "mine"
+                      ? "Your approved internships will appear here." : catalogView === "live"
                       ? "No live internship tracks have been published yet. Tutors are preparing new postings."
                       : "No upcoming tracks match your filter."}
                   </p>
-                  {catalogView === "live" && comingSoonCourses.length > 0 && (
+                  {visibleCatalogBase.length > 0 ? (
+                    <button type="button" className="btn btn-outline" onClick={() => {
+                      setSearchQuery("");
+                      setSelectedCategory("All");
+                    }}>Clear filters</button>
+                  ) : catalogView === "mine" ? (
+                    <button className="btn btn-primary" onClick={() => showCatalog("live")}>Explore internships</button>
+                  ) : catalogView === "live" && comingSoonCourses.length > 0 && (
                     <button
                       type="button"
                       className="btn btn-outline"
@@ -535,7 +519,7 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                   const isRejected = appRecord?.status === "rejected";
                   const isLive = (c.published_lesson_count || 0) > 0;
                   return (
-                    <article key={c.course_id} className="catalog-card">
+                    <article key={c.course_id} className="catalog-card" style={{ animationDelay: Math.min(idx, 6) * 55 + "ms" }}>
                       <div>
                         <div className="row-between" style={{ marginBottom: 12 }}>
                           <span className="badge badge-info">{c.category}</span>
@@ -569,51 +553,21 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                             <span className="badge badge-unpublished">
                               <Lock size={12} /> Declined
                             </span>
-                          ) : (
-                            <span className="badge badge-draft">
-                              <Lock size={12} /> Locked
-                            </span>
-                          )}
+                          ) : null}
                         </div>
-                        <div className="row-gap">
-                          <button
-                            className="btn btn-primary"
-                            style={{ flex: 1, justifyContent: "center" }}
-                            disabled={!isApproved}
-                            onClick={() => handleOpenCourse(c.course_id)}
-                            title={
-                              isApproved
-                                ? "Open approved course"
-                                : "Apply and get approved on the Approvals page to unlock"
-                            }
-                          >
-                            {isApproved ? (
-                              <>
-                                <PlayCircle size={15} /> Open Course
-                              </>
-                            ) : (
-                              <>
-                                <Lock size={15} /> Course Locked
-                              </>
-                            )}
+                        {isApproved ? (
+                          <button className="btn btn-primary" onClick={() => handleOpenCourse(c.course_id)}>
+                            <PlayCircle size={18} /> Open course
                           </button>
-                          {isApproved ? (
-                            <button className="btn btn-outline" disabled>
-                              Enrolled
-                            </button>
-                          ) : isPending ? (
-                            <button className="btn btn-outline" disabled>
-                              Pending
-                            </button>
-                          ) : (
-                            <button
-                              className="btn btn-outline"
-                              onClick={() => openApplyModal(c)}
-                            >
-                              {isRejected ? "Apply again" : "Apply"}
-                            </button>
-                          )}
-                        </div>
+                        ) : isPending ? (
+                          <button className="btn btn-outline" onClick={() => setActiveTab("progress")}>
+                            View application
+                          </button>
+                        ) : (
+                          <button className="btn btn-primary" onClick={() => openApplyModal(c)}>
+                            {isRejected ? "Apply again" : "Apply for internship"}
+                          </button>
+                        )}
                       </div>
                     </article>
                   );
@@ -670,7 +624,7 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
                     </p>
                   </div>
                 </div>
-                <div style={{ minWidth: 240 }}>
+                <div style={{ minWidth: 0, width: "min(100%, 300px)" }}>
                   <div className="row-between" style={{ marginBottom: 4 }}>
                     <span className="muted">
                       Course Progress ({curriculum?.completed_lesson_count ?? 0}/
@@ -1439,17 +1393,6 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
           </div>
         )
       )}
-
-      <RevealSection>
-        <TaglineRevealSection
-          kicker="Structured Internship Learning"
-          lines={[
-            "Learn daily cloud systems",
-            "ship verified production projects.",
-          ]}
-          reducedMotion={Boolean(userSettings.reducedMotion)}
-        />
-      </RevealSection>
 
       {applyModalCourse && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
