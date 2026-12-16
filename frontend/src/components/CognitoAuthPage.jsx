@@ -7,7 +7,6 @@ import {
   Eye,
   EyeSlash,
   Key,
-  Shield,
   SignIn,
   UserPlus,
 } from "@phosphor-icons/react";
@@ -15,7 +14,7 @@ import { portalApi } from "../api";
 import { FloatingDotsLoader } from "./LoadingStates";
 
 export default function CognitoAuthPage({ onLoginSuccess }) {
-  const [mode, setMode] = useState("signin"); // "signin" | "signup" | "confirm" | "tutor_signin"
+  const [mode, setMode] = useState("signin"); // "signin" | "signup" | "confirm"
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [mobileNumber, setMobileNumber] = useState("");
@@ -33,16 +32,9 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   const onLoginSuccessRef = useRef(onLoginSuccess);
   onLoginSuccessRef.current = onLoginSuccess;
 
-  const [approver, setApprover] = useState(false);
-  const signingIn = mode === "signin" || mode === "tutor_signin";
-  const role = mode === "tutor_signin" ? "tutor" : mode === "signin" && approver ? "reviewer" : "student";
-
   function switchMode(nextMode) {
     setPassword("");
     setShowPassword(false);
-    setApprover(nextMode === "reviewer");
-    if (nextMode === "reviewer") nextMode = "signin";
-    setInfoMessage("");
     setMode(nextMode);
     setError("");
   }
@@ -72,7 +64,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   }, [googleClientId]);
 
   useEffect(() => {
-    if (!googleClientId || (mode !== "signin" && mode !== "tutor_signin")) {
+    if (!googleClientId || mode !== "signin") {
       setGoogleButtonRendered(false);
       return undefined;
     }
@@ -155,22 +147,6 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
     }
   }
 
-  async function handleTutorSignIn(e) {
-    e.preventDefault();
-    setError("");
-    setInfoMessage("");
-    setBusy(true);
-    try {
-      const res = await portalApi.cognitoTutorLogin(email.trim(), password);
-      onLoginSuccess(res);
-    } catch (err) {
-      if (needsVerification(err)) return;
-      setError(err.message || "Unable to sign in to Tutor Studio.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleSignUp(e) {
     e.preventDefault();
     setError("");
@@ -207,7 +183,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
       });
       setInfoMessage(
         res.message ||
-          "Email verified! An Approval Reviewer must approve your portal access before you can enroll in internships."
+          "Email verified! Sign in to check your access status."
       );
       setOtpCode("");
       setMode("signin");
@@ -236,44 +212,31 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   return (
     <div className="login-shell">
       <BrandIntro />
-      <div className="login-grid" data-mode={mode} data-role={role}>
+      <div className="login-grid" data-mode={mode}>
         <section className="study-panel">
-          <div className="study-copy" key={role+mode}>
+          <div className="study-copy" key={mode}>
             <span>Synergy Cloud AI Solutions</span>
-            <h1>{role === "reviewer" ? <>Review<br/><em>requests.</em></> : mode === "tutor_signin" ? <>Guide your<br/><em>learners.</em></> : <>Build skills.<br/><em>Ship real projects.</em></>}</h1>
-            <p>{role === "reviewer" ? "Manage portal access, course enrollment and lesson publishing." : mode === "tutor_signin" ? "Plan lessons and review student work in Tutor Studio."
-              : mode === "signup" || mode === "confirm" ? "Verify your email, then wait for reviewer approval before applying for internships."
-              : "Explore internships, practice with daily lessons and submit your weekly labs."}</p>
+            <h1>Build skills.<br/><em>Ship real projects.</em></h1>
+            <p>{mode === "signin" ? "Sign in to open your workspace."
+              : "Verify your email to complete registration."}</p>
           </div>
-          <WorkspaceArt key={role} role={role} />
+          <WorkspaceArt role="student" />
         </section>
 
         <section className="card login-card" aria-label="Portal authentication form">
-          {signingIn && <div className="account-tabs" role="group" aria-label="Sign in as">
-            {["student","tutor","reviewer"].map(item => (
-              <button key={item} type="button" disabled={busy} aria-pressed={role === item}
-                onClick={() => switchMode(item === "tutor" ? "tutor_signin" : item === "student" ? "signin" : "reviewer")}>
-                {{student:"Student", tutor:"Tutor", reviewer:"Approver"}[item]}
-              </button>
-            ))}
-          </div>}
-          <div key={role+mode} className="form-intro">
+          <div key={mode} className="form-intro">
             <h2 className="heading-5" style={{ marginBottom: 8 }}>
               {mode === "signup"
                 ? "Create your portal account"
                 : mode === "confirm"
                 ? "Verify your email address"
-                : mode === "tutor_signin"
-                ? "Tutor sign in"
-                : role === "reviewer" ? "Approver sign in" : "Welcome back"}
+                : "Welcome back"}
             </h2>
             <p className="body-6 muted" style={{ margin: 0 }}>
               {mode === "signup"
                 ? "We will email a verification code to validate your email."
                 : mode === "confirm"
                 ? "Enter the six-digit code we sent to your email."
-                : mode === "tutor_signin"
-                ? "Use the email and password assigned to your tutor account."
                 : "Sign in with your verified email."}
             </p>
           </div>
@@ -291,17 +254,17 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
             </div>
           )}
 
-          {(mode === "signin" || mode === "tutor_signin") && (
-            <form onSubmit={mode === "tutor_signin" ? handleTutorSignIn : handleSignIn}>
+          {mode === "signin" && (
+            <form onSubmit={handleSignIn}>
               <div className="field">
                 <label htmlFor="cognito-signin-email">
-                  {mode === "tutor_signin" ? "Tutor Login Email" : "Verified Email"}
+                  Email address
                 </label>
                 <input
                   id="cognito-signin-email"
                   type="email"
                   className="input"
-                  placeholder={mode === "tutor_signin" ? "tutor@synergiescloud.ai" : "you@domain.com"}
+                  placeholder="you@example.com"
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -342,8 +305,6 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
               >
                 {busy
                   ? "Signing in..."
-                  : mode === "tutor_signin"
-                  ? "Sign in to Tutor Studio"
                   : "Sign In"}
                 {!busy && <ArrowRight size={16} />}
               </button>
@@ -545,7 +506,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
             </div>
           )}
 
-          {(!signingIn || role === "student") && <div className="auth-footer-actions">
+          <div className="auth-footer-actions">
             {modeActions
               .filter((item) => item.key !== mode)
               .map(({ key, label, Icon }) => (
@@ -559,7 +520,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                   <Icon size={13} /> {label}
                 </button>
               ))}
-          </div>}
+          </div>
         </section>
       </div>
     </div>

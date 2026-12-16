@@ -345,7 +345,7 @@ def cognito_login(
     cognito: CognitoService = Depends(get_cognito),
     storage: StorageService = Depends(get_storage),
 ):
-    """Authenticate an email-verified Cognito user and route Approvers or Students by role."""
+    """Authenticate an email-verified Cognito user and resolve the workspace from verified account records."""
     cognito_user = cognito.sign_in(payload.email, payload.password)
     normalized_email = cognito_user["email"]
 
@@ -365,6 +365,10 @@ def cognito_login(
         }
         token = create_access_token(session_user)
         return {"token": token, "user": session_user}
+
+    tutor = db.get_tutor_by_email(normalized_email)
+    if tutor:
+        return _cognito_tutor_session(tutor, cognito_user, storage)
 
     now = utc_now_iso()
     existing = db.get_portal_user(normalized_email)
@@ -552,6 +556,11 @@ def cognito_tutor_login(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="No Tutor account found for this email. Ask an Approval Reviewer to register your Tutor account.",
         )
+    return _cognito_tutor_session(tutor, cognito_user, storage)
+
+
+def _cognito_tutor_session(tutor, cognito_user, storage):
+    normalized_email = cognito_user["email"]
     if not tutor.get("active", True):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

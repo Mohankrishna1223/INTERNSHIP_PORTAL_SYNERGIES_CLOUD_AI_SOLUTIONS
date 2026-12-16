@@ -1568,6 +1568,14 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
     assert tutor_body["user"]["role"] == "tutor"
     assert tutor_body["user"]["user_id"] == new_tutor["tutor_id"]
 
+    shared_login = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "kavya.tutor@synergiescloud.ai", "password": "TutorPassword@1"},
+    )
+    assert shared_login.status_code == 200
+    assert shared_login.json()["user"]["role"] == "tutor"
+    assert shared_login.json()["user"]["user_id"] == new_tutor["tutor_id"]
+
     # Blocking that tutor blocks future Tutor Login attempts
     block_tutor = await http.put(
         f"/api/reviewer/tutors/{new_tutor['tutor_id']}/permissions",
@@ -1580,6 +1588,11 @@ async def test_cognito_signup_otp_verification_and_reviewer_portal_approval(clie
         json={"email": "kavya.tutor@synergiescloud.ai", "password": "TutorPassword@1"},
     )
     assert blocked_tutor_login.status_code == 403
+    blocked_shared = await http.post(
+        "/api/auth/cognito/login",
+        json={"email": "kavya.tutor@synergiescloud.ai", "password": "TutorPassword@1"},
+    )
+    assert blocked_shared.status_code == 403
 
 
 def test_cognito_admin_client_stays_signed_after_public_client_init():
