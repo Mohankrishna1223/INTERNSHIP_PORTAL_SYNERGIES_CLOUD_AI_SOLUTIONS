@@ -27,7 +27,7 @@ import {
 } from "@phosphor-icons/react";
 import { portalApi } from "../api";
 import AndroidToast from "./AndroidToast";
-import { CircularProgressOverlay, FloatingDotsLoader } from "./LoadingStates";
+import { CircularProgressOverlay } from "./LoadingStates";
 
 const APPROVAL_BADGES = {
   pending: { className: "badge-ready_to_publish", label: "Pending Approval" },
@@ -732,7 +732,7 @@ export default function PublishApprovalPage({
 
       {loading ? (
         <div className="card">
-          <FloatingDotsLoader inline label="Loading Approval Requests..." />
+          <span role="status">Fetching requests…</span>
         </div>
       ) : sectionTab === "permissions" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>

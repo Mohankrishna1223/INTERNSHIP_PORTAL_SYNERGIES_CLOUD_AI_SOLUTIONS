@@ -1,4 +1,4 @@
-import BrandIntro from "./BrandIntro";
+import BrandIntro, { GlassReveal } from "./BrandIntro";
 import WorkspaceArt from "./WorkspaceArt";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -29,8 +29,43 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   );
   const [googleButtonRendered, setGoogleButtonRendered] = useState(false);
   const googleBtnRef = useRef(null);
-  const onLoginSuccessRef = useRef(onLoginSuccess);
-  onLoginSuccessRef.current = onLoginSuccess;
+  const [shattering, setShattering] = useState(false);
+  const [glassFinished, setGlassFinished] = useState(false);
+  const [loginResult, setLoginResult] = useState(null);
+  const signingIn = useRef(false);
+
+  // The request and animation run together. Neither alone opens the dashboard.
+  useEffect(() => {
+    if (!loginResult || (shattering && !glassFinished)) return;
+    setLoginResult(null);
+    try {
+      onLoginSuccess(loginResult);
+    } catch (err) {
+      setShattering(false);
+      setError(err.message || "Unable to open your workspace.");
+    } finally {
+      signingIn.current = false;
+      setBusy(false);
+    }
+  }, [loginResult, shattering, glassFinished, onLoginSuccess]);
+
+  async function signIn(request) {
+    if (signingIn.current) return;
+    signingIn.current = true;
+    setError("");
+    setInfoMessage("");
+    setBusy(true);
+    setGlassFinished(false);
+    setShattering(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    try {
+      setLoginResult(await request());
+    } catch (err) {
+      signingIn.current = false;
+      setShattering(false);
+      setBusy(false);
+      if (!needsVerification(err)) setError(err.message || "Unable to sign in.");
+    }
+  }
 
   function switchMode(nextMode) {
     setPassword("");
@@ -83,17 +118,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
         client_id: googleClientId,
         callback: async (response) => {
           if (!response?.credential) return;
-          setError("");
-          setInfoMessage("");
-          setBusy(true);
-          try {
-            const res = await portalApi.googleLogin(response.credential);
-            onLoginSuccessRef.current(res);
-          } catch (err) {
-            setError(err.message || "Google sign-in failed.");
-          } finally {
-            setBusy(false);
-          }
+          await signIn(() => portalApi.googleLogin(response.credential));
         },
       });
       gsi.renderButton(container, {
@@ -131,20 +156,9 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
     return true;
   }
 
-  async function handleSignIn(e) {
+  function handleSignIn(e) {
     e.preventDefault();
-    setError("");
-    setInfoMessage("");
-    setBusy(true);
-    try {
-      const res = await portalApi.cognitoLogin(email.trim(), password);
-      onLoginSuccess(res);
-    } catch (err) {
-      if (needsVerification(err)) return;
-      setError(err.message || "Unable to sign in. Check your email and password.");
-    } finally {
-      setBusy(false);
-    }
+    signIn(() => portalApi.cognitoLogin(email.trim(), password));
   }
 
   async function handleSignUp(e) {
@@ -212,7 +226,8 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
   return (
     <div className="login-shell">
       <BrandIntro />
-      <div className="login-grid" data-mode={mode}>
+      {shattering && <GlassReveal onFinish={setGlassFinished} />}
+      <div className="login-grid" data-mode={mode} inert={shattering ? "" : undefined}>
         <section className="study-panel">
           <div className="study-copy" key={mode}>
             <span>Synergy Cloud AI Solutions</span>
@@ -303,10 +318,8 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
                 style={{ width: "100%", justifyContent: "center" }}
                 disabled={busy}
               >
-                {busy
-                  ? "Signing in..."
-                  : "Sign In"}
-                {!busy && <ArrowRight size={16} />}
+                {busy && !shattering ? "Signing in…" : "Sign In"}
+                <ArrowRight size={16} />
               </button>
 
               <div style={{ margin: "16px 0", display: "flex", alignItems: "center", gap: 12 }}>
@@ -500,7 +513,7 @@ export default function CognitoAuthPage({ onLoginSuccess }) {
             </form>
           )}
 
-          {busy && (
+          {busy && mode !== "signin" && (
             <div style={{ marginTop: 12 }}>
               <FloatingDotsLoader inline label="Verifying your account..." />
             </div>

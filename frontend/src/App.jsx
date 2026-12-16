@@ -1,4 +1,3 @@
-import { GlassReveal } from "./components/BrandIntro";
 import React, { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -223,20 +222,12 @@ export default function App() {
     }
   }, [authUser, expectedRoute, routePath, verifyingSession]);
 
-  const [showGlass, setShowGlass] = useState(false);
-  useEffect(() => {
-    if (!showGlass) return;
-    const timeout = setTimeout(() => setShowGlass(false), 1000);
-    return () => clearTimeout(timeout);
-  }, [showGlass]);
-
   function handleLoginSuccess(loginResponse) {
     const nextSession = {
       token: loginResponse.token,
       user: loginResponse.user,
     };
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession));
-    setShowGlass(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     setAuthSession(nextSession);
     setShowProfilePage(false);
     setIntendedPath("");
@@ -248,7 +239,6 @@ export default function App() {
   }
 
   function handleLogout() {
-    setShowGlass(false);
     localStorage.removeItem(AUTH_STORAGE_KEY);
     setAuthSession(null);
     setShowProfilePage(false);
@@ -698,7 +688,6 @@ export default function App() {
         )}
       </main>
 
-      {showGlass && authUser && !activeUserState.settings?.reducedMotion && <GlassReveal />}
       <PortalFooter />
     </div>
   );

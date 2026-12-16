@@ -415,12 +415,7 @@ export default function StudentPortal({ student, userSettings = {}, onApprovalQu
 
       {activeTab === "catalog" && (
         catalogLoading ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div>
-              <FloatingDotsLoader inline label="Loading Internship Course Catalog..." />
-            </div>
-            <StudentPortalSkeleton variant="catalog" />
-          </div>
+          <StudentPortalSkeleton variant="catalog" />
         ) : (
           <>
             <div className="card catalog-tools">

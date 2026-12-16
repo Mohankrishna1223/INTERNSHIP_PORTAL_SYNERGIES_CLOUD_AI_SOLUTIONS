@@ -13,16 +13,29 @@ const shards = rim.flatMap((point,i) => {
 }).map((triangle,i) => {
   const [x,y] = [0,1].map(axis => triangle.reduce((sum,p) => sum+p[axis],0)/3-50);
   const length = Math.hypot(x,y);
-  return <polygon key={i} points={triangle.join(" ")} style={{
+  return <polygon key={i} pathLength="1" points={triangle.join(" ")} style={{
     "--dx": x/length*76+"vw", "--dy": y/length*76+"vh",
-    "--spin": (i%2 ? 1 : -1)*(25+i%9*8)+"deg", "--delay": length*3+"ms",
+    "--spin": (i%2 ? 1 : -1)*(25+i%9*8)+"deg", "--delay": length*5+"ms",
     fill: ["#b6ecff99","#e0faff80","#699edd88","#f0fbffb0"][i%4]
   }}/>;
 });
 
-export function GlassReveal() {
+export function GlassReveal({ onFinish }) {
+  const layer = useRef(null);
+  useEffect(() => {
+    let active = true;
+    const finish = () => { if (active) onFinish(true); };
+    const fallback = setTimeout(finish, 3800);
+    const animations = layer.current.getAnimations?.({ subtree: true });
+    if (animations?.length) {
+      Promise.allSettled(animations.map(animation => animation.finished)).then(finish);
+    }
+    return () => { active = false; clearTimeout(fallback); };
+  }, [onFinish]);
+
   return (
-    <div className="glass-reveal" aria-hidden="true">
+    <div ref={layer} className="glass-reveal" aria-hidden="true">
+      <img className="glass-logo" src="/logo.png" alt="" />
       <svg viewBox="0 0 100 100" preserveAspectRatio="none">{shards}</svg>
     </div>
   );
